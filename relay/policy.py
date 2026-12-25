@@ -321,7 +321,14 @@ def decide(
         r"\b(prepaid|online|pay now|payment link|upi)\b|ऑनलाइन|प्रीपेड|ஆன்லைன்|முன்பணம்", line
     ):
         action = "prepaid"
-    elif day or slot or invalid:
+    elif (
+        day
+        or slot
+        or invalid
+        or re.search(
+            r"\b(come back|try again|visit again|reschedule|another attempt)\b", line
+        )
+    ):
         action = "reattempt"
     elif re.search(r"\d{5,7}|address|flat |house |landmark|पता|முகவரி", line):
         action = "address_update"

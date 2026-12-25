@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 
 from .actions import allowed, write
 from .actions import verified as verified
+from .brands import settings, style
 from .language import say
 from .policy import REASONS, Decision, decide, opening, stop, success
 from .policy import eligible as eligible
@@ -100,7 +101,7 @@ def silence(db, tenant, key):
     )
 
 
-def start(token: str, awb: str, make=TMS):
+def start(token: str, awb: str, make=TMS, channel="eval"):
     tms = make(token)
     with lock_for(fingerprint(token), fingerprint(awb)):
         events = [e for page in tms.pages(awb) for e in page]
@@ -116,6 +117,9 @@ def start(token: str, awb: str, make=TMS):
             case = run(
                 db, "UPDATE cases SET customer=:k WHERE id=:c RETURNING *", c=cid, k=key
             ).one()
+            if case.state != "new" and case.channel != channel:
+                raise Rejected()
+            run(db, "UPDATE cases SET channel=:ch WHERE id=:c", ch=channel, c=cid)
             snapshot(db, case, s)
             greeting = None
             if s.get("opted_out") is True or suppressed(db, tenant, key):
@@ -123,6 +127,12 @@ def start(token: str, awb: str, make=TMS):
             elif case.state == "new":
                 lang, greeting = opening(event)
                 state = "open"
+                if channel != "eval":
+                    brand = settings(db, tenant, event["brand"])
+                    greeting = style(lang, greeting, brand)
+                    if lang not in brand.languages:
+                        greeting = say(lang, "review")
+                        state = "review"
                 if (
                     len(ids) != 1
                     or s.get("status") != "NDR"
@@ -140,7 +150,7 @@ def start(token: str, awb: str, make=TMS):
                     c=cid,
                 )
                 audit(db, cid, "opened" if greeting else "requires_review", s)
-                if greeting:
+                if greeting and state == "open":
                     for kind, minutes in schedule():
                         run(
                             db,
@@ -231,7 +241,7 @@ def save_operation(db, case, seq, action, payload, before):
     return op
 
 
-def turn(cid: str, message: str, make=TMS, clock=today):
+def turn(cid: str, message: str, make=TMS, clock=today, channel="eval"):
     with engine.connect() as db:
         row = run(db, "SELECT tenant,awb FROM cases WHERE id=:c", c=cid).first()
         if not row:
@@ -246,7 +256,7 @@ def turn(cid: str, message: str, make=TMS, clock=today):
               WHERE c.id=:c AND (expires>now() OR c.state IN ('pending','uncertain')) FOR UPDATE OF c""",
                 c=cid,
             ).first()
-            if not case or case.state == "new":
+            if not case or case.state == "new" or case.channel != channel:
                 raise Rejected()
             event = unseal(case.source)
             awb = event["awb"]
@@ -317,6 +327,12 @@ def turn(cid: str, message: str, make=TMS, clock=today):
                 or suppressed(db, case.tenant, key)
             ):
                 return response(db, cid)
+            if channel != "eval":
+                brand = settings(db, case.tenant, event["brand"])
+                if d.lang not in brand.languages or (
+                    d.draft.get("action") and d.draft["action"] not in brand.actions
+                ):
+                    d = Decision("review", d.lang, say(d.lang, "review"))
             audit(
                 db,
                 cid,

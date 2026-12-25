@@ -16,6 +16,16 @@ Invoke-RestMethod http://localhost:8048/ready
 
 The image migrates before starting one FastAPI worker. Readiness requires the operations table. For a dedicated host supply DATABASE_URL (postgresql+pg8000), RELAY_KEY and port 8000 with a persistent database and HTTPS. Keep access logs and body capture off. No hosted instance verified yet.
 
+## Try the desk
+
+Open http://localhost:8048/ for an isolated eight-shipment simulation. Select the first conversation, open Customer view in a second tab and send a delivery date and slot. Take over in the desk, reply with an approved message and reload to check ownership. Resume automation before requesting a fresh proposal. A verified change updates Corrections. Try a separate case to see how STOP blocks further contact. Private customer links grant one case for 12 hours. Do not share them publicly.
+
+The responsive UI uses React, Vite and TypeScript. The Docker build includes the frontend. For local UI development run `npm ci`, then `npm run dev` with Compose running. Verify the production build with `npm run build`. No application credentials belong in frontend environment variables.
+
+To enable a separate authorized sandbox desk, inject OPS_TMS_KEY and an independent high-entropy OPS_SECRET of at least 24 characters into the API. Use a dedicated key separate from judging. Both variables enable periodic ingestion. Open individual conversations deliberately. No bulk contact occurs. Use the workspace menu to sign in over HTTPS or localhost. The operator secret is shared in this pilot. Rotate it before a rollout and replace it with individual staff accounts. The public simulation uses a persistent synthetic courier and cannot access the operator or evaluator tenants. ENABLE_DEMO=false disables new simulations.
+
+Metrics cover all matching loaded cases within a single workspace. Synthetic records are labelled. Corrections count unique shipments, confirmed returns resolve cases, and a dash means there is no evidence for the requested measure. Desk and customer panels poll every three seconds when visible. Exact times are shown in India time. Human replies are restricted to reviewed templates.
+
 ## Development and checks
 
 Use Python 3.11 in a virtual environment. With the Compose database running, create a separate test database once. Automated tests never use the application database. The courier in these tests is simulated.
@@ -45,7 +55,7 @@ PostgreSQL holds encrypted source data, turns, snapshots and credentials. Inacti
 - relay/policy.py parses supported phrases and ISO dates in India time. An amended slot needs another confirmation. Use a house number, street, landmark, city and serviceable PIN for address changes. A prepaid link is not proof of payment.
 - relay/service.py serializes shipment turns and commits encrypted proposals, consent references and immutable operations before courier calls. STOP takes priority, persists customer suppression and cancels pending reminders. It returns no acknowledgement.
 - With evaluator mode enabled, one scheduler checks durable jobs every ten seconds. Silence adds one reminder to the conversation timeline and assigns the desk at 30 and 90 minutes respectively, configurable in Compose. The clock starts at opening. A reply cancels the timers. The scheduler also reconciles expired operation leases. A dispatch retry reuses its UUID and body.
-- Use synthetic shipments only. Web chat, desk controls, brand settings, hosted judging and business reporting remain in development. Keep one worker. Ambiguous or unsupported phrasing can require review.
+- Use synthetic shipments only. The desk supports takeover and per-brand opening tone, languages and actions. Hosted judging and downstream reporting remain pending. Keep one worker. Ambiguous or unsupported phrasing can require review.
 
 ## Offline evaluation
 
