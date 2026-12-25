@@ -54,7 +54,7 @@ def recover(now: datetime, make=TMS, clock=today) -> bool:
             db,
             """SELECT o.*,c.tenant,c.awb,c.source,t.credential FROM operations o JOIN cases c ON o.case_id=c.id
         JOIN tenants t ON t.id=c.tenant WHERE o.state IN ('pending','uncertain') AND o.lease<=:now
-        AND (o.attempts<3 OR o.action='opt_out') ORDER BY o.lease LIMIT 1 FOR UPDATE OF o SKIP LOCKED""",
+        ORDER BY o.lease LIMIT 1 FOR UPDATE OF o SKIP LOCKED""",
             now=now,
         ).first()
         if not row:
@@ -80,9 +80,9 @@ def recover(now: datetime, make=TMS, clock=today) -> bool:
                 row.action == "opt_out" and fresh.get("opted_out")
             ):
                 finish(row.case_id, op, row.action, payload, "verified", fresh)
-            elif (row.action == "opt_out" or fresh == before) and allowed(
-                row.action, fresh, payload, clock(), tms
-            ):
+            elif (
+                row.action == "opt_out" or (row.attempts < 3 and fresh == before)
+            ) and allowed(row.action, fresh, payload, clock(), tms):
                 dispatch(tms, awb, row.case_id, op, row.action, payload, before)
             else:
                 with engine.begin() as db:

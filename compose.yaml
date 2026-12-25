@@ -20,5 +20,8 @@ services:
       RELAY_KEY: ${RELAY_KEY:?required}
       DATABASE_URL: postgresql+pg8000://relay:${POSTGRES_PASSWORD}@db/relay
       ENABLE_EVAL: ${ENABLE_EVAL:-false}
+      REMINDER_MINUTES: ${REMINDER_MINUTES:-30}
+      HANDOFF_MINUTES: ${HANDOFF_MINUTES:-90}
+      RELAY_MODEL: ${RELAY_MODEL:-local}
 volumes:
   store: {}

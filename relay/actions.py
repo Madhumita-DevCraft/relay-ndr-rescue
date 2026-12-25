@@ -56,14 +56,18 @@ def verified(
         return False
     if len(new) != len(old) + 1 or new[:-1] != old:
         return False
-    marker = {
-        "reattempt": "REATTEMPT_SCHEDULED",
-        "address_update": "ADDRESS",
-        "prepaid": "PAYMENT",
-        "rto": "RTO",
-        "opt_out": "OPT",
-    }[action]
-    return marker in new[-1].get("event", "").upper()
+
+    event = new[-1].get("event", "").upper()
+    return (
+        event
+        in {
+            "reattempt": {"REATTEMPT_SCHEDULED"},
+            "address_update": {"ADDRESS_UPDATED"},
+            "prepaid": {"PAYMENT_LINK_SENT", "PAYMENT_MODE_CHANGED"},
+            "rto": {"RTO", "RTO_CONFIRMED", "RTO_INITIATED"},
+            "opt_out": {"CUSTOMER_OPTED_OUT", "OPTED_OUT", "OPT_OUT"},
+        }[action]
+    )
 
 
 def write(tms: TMS, awb: str, action: str, payload: dict, op: UUID, before: dict):

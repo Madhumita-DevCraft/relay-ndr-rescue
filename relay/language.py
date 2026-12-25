@@ -116,7 +116,7 @@ def language(text: str, prior: str) -> str:
     if re.search(r"\bhindi\b", text):
         return "hi"
     if re.search(
-        r"\b(hinglish|kal|parso[n]?|aaj|nahi|hai|karo|karna|bhej|subah|shaam|sham|wapas|chahiye|paise|bhai|mat|ghar|mera|aana|dedo|kya|ji|dopahar|dopahar|paisa|hoga|haan)\b",
+        r"\b(hinglish|kal|parso[n]?|aaj|nahi|hai|karo|karna|bhej|subah|shaam|sham|wapas|chahiye|paise|bhai|mat|ghar|mera|aana|dedo|kya|ji|dopahar|dopehar|paisa|hoga|haan)\b",
         text,
     ):
         return "hinglish"

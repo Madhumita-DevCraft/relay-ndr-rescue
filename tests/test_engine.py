@@ -226,7 +226,7 @@ def test_pin_correction_and_outage():
     p = unseal(s.operation().payload)
     assert p == {
         "line1": "Flat 5, Test Road",
-        "landmark": "near Test Park",
+        "landmark": "Test Park",
         "city": "Pune",
         "pincode": "411021",
     }

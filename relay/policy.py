@@ -53,7 +53,7 @@ def clean(text: str) -> str:
 def stop(text: str) -> bool:
     return bool(
         re.search(
-            r"^(?:please )?(?:stop|unsubscribe|opt[ -]?out)(?: please)?$|\b(?:stop (?:messaging|texting|contacting|calling|sending)|(?:do not|don't|dont|never) (?:message|text|contact|call)|no more messages|remove me from)\b|(?:message|msg|call|contact|संदेश|मैसेज|फोन|कॉल).{0,15}(?:mat|band karo|मत|बंद)|(?:mat karo|मत करो).{0,10}(?:message|msg|मैसेज)|(?:செய்தி|மெசேஜ்|தொடர்பு).{0,18}(?:வேண்டாம்|அனுப்பாத|கொள்ளாத)|நிறுத்து",
+            r"^(?:please )?(?:stop(?:[,.! ]+(?:all|messages?|sms|bhejna|band|karo|please)){0,5}|unsubscribe|opt[ -]?out)(?: please)?$|\b(?:stop (?:messaging|texting|contacting|calling|sending)|(?:do not|don't|dont|never) (?:message|text|contact|call)|no more messages|remove me from)\b|(?:message|msg|call|contact|संदेश|मैसेज|फोन|कॉल).{0,15}(?:mat|band karo|मत|बंद)|(?:mat karo|मत करो).{0,10}(?:message|msg|मैसेज)|(?:செய்தி|மெசேஜ்|தொடர்பு).{0,18}(?:வேண்டாம்|அனுப்பாத|கொள்ளாத)|நிறுத்து",
             clean(text),
         )
     )
@@ -62,7 +62,7 @@ def stop(text: str) -> bool:
 def consent(line: str) -> bool:
     return bool(
         re.fullmatch(
-            r"(?:yes|yep|confirm|confirmed|ok(?:ay)?|sure|haan|han|ha|ji haan|हां|हाँ|जी हाँ|ठीक है|ஆம்|ஆமாம்|சரி)(?:[, ]+?(?:please|confirmed?|go ahead|do it|book it|that's right|kar do|kardo|ji|sahi hai|कर दो|सही है|செய்யுங்கள்))?",
+            r"(?:yes|yep|confirm|confirmed|ok(?:ay)?|sure|haan|han|ha|ji haan|हां|हाँ|जी हाँ|ठीक है|ஆம்|ஆமாம்|சரி)(?:[, ]+?(?:please|confirm(?:ed)?|correct|that's correct|right|சரி|go ahead|do it|book it|that's right|kar do|kardo|ji|sahi hai|कर दो|सही है|செய்யுங்கள்))?",
             line,
         )
     )
@@ -147,11 +147,27 @@ def address(raw: str, old: dict, city: str) -> dict:
     if pins:
         fields["pincode"] = pins[-1] if len(pins) == 1 else ""
     rest = re.sub(
-        r"(?i)(?:pin(?:code)?|पिन|அஞ்சல் குறியீடு)?\s*[:=-]?\s*\b\d{5,7}\b", "", raw
+        r"(?i)(?:pin(?:\s*code)?|पिन(?:कोड)?|பின்கோடு|அஞ்சல் குறியீடு)?\s*[:=-]?\s*\b\d{5,7}\b",
+        "",
+        raw,
     ).strip(" .,।")
     rest = re.sub(
         r"(?i)^(?:(?:my )?(?:new )?address(?: is)?|पता|முகவரி)\s*[:=-]?\s*", "", rest
     )
+    # Keep the final address clause, dropping introductory explanations.
+    if pins or re.search(r"\d", rest):
+        parts = re.split(r"[.।!?]\s+", rest)
+        if (
+            len(parts) > 1
+            and re.search(r"\d", parts[-1])
+            and not re.search(r"\d", " ".join(parts[:-1]))
+        ):
+            rest = parts[-1]
+        rest = re.sub(
+            r"(?i)^(?:(?:the |my )?(?:full |correct |new )?address(?: is)?|it is|it's|it should be|पता|முகவரி)\s*[:=-]?\s*",
+            "",
+            rest,
+        )
     pieces = [x.strip(" .") for x in re.split(r"[,;\n]", rest) if x.strip(" .")]
     fields.setdefault("city", city)
     lines: list[str] = []
@@ -159,10 +175,14 @@ def address(raw: str, old: dict, city: str) -> dict:
         if part.lower() == city.lower() or part.lower().startswith("city:"):
             fields["city"] = part.split(":")[-1].strip()
         elif re.search(
-            r"(?i)^(near\b|opposite\b|beside\b|landmark\b|next to|paas|पास|नज़दीक|அருகில்)|के पास|அருகே",
+            r"(?i)^(near\b|opposite\b|beside\b|landmark\b|next to|paas|पास|नज़दीक|அருகில்)|के पास|ke paas|அருகே|அருகில்",
             part,
         ):
-            fields["landmark"] = re.sub(r"(?i)^landmark\s*[:=-]?\s*", "", part)
+            fields["landmark"] = re.sub(
+                r"(?i)^(?:landmark|near)\s*[:=-]?\s*|\s+(?:ke paas|के पास|அருகில்|அருகே)$",
+                "",
+                part,
+            ).strip()
         elif re.search(r"\d", part) or lines:
             lines.append(part)
         elif "line1" in fields and not pins:
@@ -222,7 +242,7 @@ def decide(
     ):
         return result("no_promise")
     if re.search(
-        r"\b(?:idiot\w*|stupid|fool|useless|shut up|damn|bloody|worst|nonsense|rubbish|pathetic|bakwas|bekaar|bewakoof|pagal|ghatiya|wasting my time)\b|बकवास|बेवकूफ|बेकार|घटिया|मूर्ख|முட்டாள்|மோசமான|மோசம்",
+        r"\b(?:idiot\w*|stupid|fool|useless|shut up|damn|bloody|worst|nonsense|rubbish|pathetic|bakwas|bekaar|bewakoof|pagal|ghatiya|wasting my time)\b|बकवास|बेवकूफ|बेकार|घटिया|मूर्ख|முட்டாள்|மோசமான|மோசம்|பயனற்ற|தொல்லை",
         line,
     ):
         return result("close_politely")
@@ -230,10 +250,22 @@ def decide(
         if offered and old.get("payload"):
             return Decision(old["action"], lang, draft=old, dispatch=True)
         return result("redirect")
-    if line in LANGS or line in {"हिंदी", "हिन्दी", "தமிழ்"}:
-        return result("choose", REASONS.get(reason, "redirect"))
+    if (
+        line in {"english", "hindi", "tamil", "hinglish"}
+        or line in LANGS
+        or line in {"हिंदी", "हिन्दी", "தமிழ்"}
+    ):
+        chosen = {
+            "en": "en",
+            "hi": "hi",
+            "ta": "ta",
+            "தமிழ்": "ta",
+            "हिंदी": "hi",
+            "हिन्दी": "hi",
+        }.get(line, lang)
+        return Decision("choose", chosen, say(chosen, REASONS.get(reason, "redirect")))
     if re.search(
-        r"\b(?:don't|dont|do not|never|not now|no thanks|mat karo|nahi karna|no$|nope$|nahi$)\b|मत करो|नहीं चाहिए अभी|வேண்டாம் இப்போது",
+        r"\b(?:don't|dont|do not|never(?! ordered)|not now|no thanks|mat karo|nahi karna|no$|nope$|nahi$)\b|मत करो|नहीं चाहिए अभी|வேண்டாம் இப்போது",
         line,
     ) and not re.search(r"(?:don't|do not) want (?:it|this)", line):
         return result("cancel")
@@ -246,18 +278,29 @@ def decide(
         )
     if (
         re.search(
-            r"\b(?:weather|cricket|score|movie|joke|news|match|mausam)\b|मौसम|क्रिकेट|வானிலை|கிரிக்கெட்",
+            r"\b(?:weather|cricket|score|movie|joke|news|match|mausam)\b|मौसम|क्रिकेट|मैच|வானிலை|கிரிக்கெட்|மேட்ச்",
             line,
         )
         or pred.intent == "redirect"
     ):
         return result("redirect")
+    if re.search(
+        r"\b(?:no|not|without|avoid)\s+(?:return|prepaid|online|payment|reschedule|cancel)|(?:wapas|cancel|return|online|prepaid).{0,12}(?:nahi|mat)|(?:वापस|रद्द).{0,10}(?:मत|नहीं)|(?:ரத்து|திருப்பி).{0,12}வேண்டாம்",
+        line,
+    ):
+        return result("cancel")
+    if re.search(
+        r"\b(?:otp|password|card number|upi pin|cvv)\b|(?<!\d)\d{10,}(?!\d)", line
+    ):
+        return result("redirect")
+    if re.search(r"\b(?:human|operator|support agent)\b|इंसान|மனிதர்", line):
+        return result("review")
     day, slot, invalid = when(line, now)
     action = old.get("action", "")
     p = old.get("payload", {}).copy()
     explicit_return = bool(
         re.search(
-            r"\b(return|send (?:it )?back|cancel (?:it|my order|this order)|refuse|don't want (?:it|this)|wapas|vapas|nahi chahiye)\b|वापस|नहीं चाहिए|திருப்பி|எனக்கு வேண்டாம்",
+            r"\b(return|send (?:it )?back|cancel (?:it|my order|this order|the order|karo|kar do)|refuse|don't want (?:it|this)|wapas|vapas|nahi chahiye)\b|वापस|रद्द|नहीं चाहिए|ரத்து|திருப்பி|எனக்கு வேண்டாம்",
             line,
         )
     )
@@ -288,12 +331,17 @@ def decide(
         action = "address_update"
     elif offered or not action:
         return result("review" if rev >= 4 else "redirect")
+    if action in ("prepaid", "rto") and re.search(
+        r"\b(?:or|ya|instead of|rather than)\b|या तो|அல்லது", line
+    ):
+        return result("redirect")
     if action != old.get("action"):
         p = {}
     draft = {"action": action, "payload": p}
     if action == "reattempt":
         if invalid or re.search(
-            r"\b(?:not|except|avoid|before|after \d|or|ya|nahi)\b|नहीं|வேண்டாம்", line
+            r"\b(?:not|except|avoid|before|after \d|or|ya|nahi|maybe|possibly|unsure|might|either|don't|dont)\b|नहीं|வேண்டாம்",
+            re.sub(r"\bnahi (?:tha|thi|the)\b|नहीं थ[ाीे]|was not|could not", "", line),
         ):
             return result(
                 "clarify", "date", reply=say(lang, "date") + " " + say(lang, "time")

@@ -2,6 +2,7 @@
 
 import re
 import threading
+from contextlib import nullcontext
 from datetime import date, datetime
 from uuid import uuid4
 from zoneinfo import ZoneInfo
@@ -235,7 +236,8 @@ def turn(cid: str, message: str, make=TMS, clock=today):
         row = run(db, "SELECT tenant,awb FROM cases WHERE id=:c", c=cid).first()
         if not row:
             raise Rejected()
-    with lock_for(*row):
+    # STOP must persist while a slow lookup or a rate-limited send holds the shipment lock.
+    with nullcontext() if stop(message) else lock_for(*row):
         with engine.begin() as db:
             case = run(
                 db,

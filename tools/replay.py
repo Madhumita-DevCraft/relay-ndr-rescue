@@ -93,8 +93,11 @@ def replay(case, pins):
         return fake
 
     cid = service.start(uuid4().hex, "SYNTH", make)["conversation_id"]
+    stop_replies = None
     for msg in case["customer_turns"]:
-        service.turn(cid, msg, make, lambda: MONDAY)
+        replies = service.turn(cid, msg, make, lambda: MONDAY)["messages"]
+        if fake.state["opted_out"]:
+            stop_replies = (stop_replies or 0) + len(replies)
     if not case["customer_turns"]:
         timers(datetime.now(timezone.utc) + timedelta(minutes=91))
     with engine.connect() as db:
@@ -122,6 +125,7 @@ def replay(case, pins):
             fields=fields,
             rejected=[d["rejected_pin"] for d in decisions if d.get("pin_rejected")],
             effects=len(fake.effects),
+            stop_replies=stop_replies,
             verified=kinds.count("verified"),
         )
 
@@ -162,7 +166,11 @@ def main(path, pinpath, output):
                     "rejected": [],
                 }
             g = case["gold"]
-            correct = p["action"] == g["action"]
+            expected = int(g["action"] in ACTIONS.values())
+            correct = (
+                p["action"] == g["action"]
+                and p.get("effects") == p.get("verified") == expected
+            )
             fields = [
                 k
                 for k in ("day_offset", "slot", "line1", "landmark", "pincode")
@@ -188,6 +196,7 @@ def main(path, pinpath, output):
                     error=p.get("error"),
                     effects=p.get("effects"),
                     verified=p.get("verified"),
+                    stop_replies=p.get("stop_replies"),
                 )
             )
             dest.write(json.dumps(results[-1]) + "\n")
