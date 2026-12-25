@@ -3,10 +3,12 @@ import logging
 import os
 import secrets
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, SecretStr
 
 from . import service
@@ -14,6 +16,7 @@ from .jobs import tick
 from .store import engine, run
 from .timing import schedule
 from .tms import Rejected, Uncertain
+from .web import router
 
 for name in ("httpx", "httpcore", "uvicorn.access"):
     logging.getLogger(name).setLevel(logging.WARNING)
@@ -44,6 +47,24 @@ async def lifespan(app):
             except TimeoutError:
                 pass
 
+    async def feed():
+        from .poll import poll
+
+        while not done.is_set():
+            try:
+                await asyncio.to_thread(poll, os.environ["OPS_TMS_KEY"])
+            except Exception:
+                logging.getLogger("uvicorn.error").warning("feed unavailable")
+            try:
+                await asyncio.wait_for(done.wait(), timeout=300)
+            except TimeoutError:
+                pass
+
+    poller = (
+        asyncio.create_task(feed())
+        if os.getenv("OPS_TMS_KEY") and os.getenv("OPS_SECRET") and app.state.enabled
+        else None
+    )
     task = asyncio.create_task(loop()) if app.state.enabled else None
     try:
         yield
@@ -51,11 +72,15 @@ async def lifespan(app):
         done.set()
         if task:
             await task
+        if poller:
+            poller.cancel()
 
 
 def create(enabled: bool):
     app = FastAPI(openapi_url=None, redirect_slashes=False, lifespan=lifespan)
-    app.state.enabled = enabled
+    app.state.enabled = enabled or os.getenv("ENABLE_WEB", "true") == "true"
+    if os.getenv("ENABLE_WEB", "true") == "true":
+        app.include_router(router)
 
     @app.middleware("http")
     async def safe(request, call_next):
@@ -101,11 +126,20 @@ def create(enabled: bool):
             key = data.tms_api_key.get_secret_value()
             if not key.isascii() or not key.isprintable() or " " in key:
                 raise Rejected()
+            if key.startswith("demo:") or key == os.getenv("OPS_TMS_KEY"):
+                raise Rejected()
             return service.start(key, data.awb)
 
         @app.post(base + "/{cid}/messages")
         def message(cid: str, data: Turn):
             return service.turn(cid, data.text)
+
+    if Path("dist/index.html").exists():
+        app.mount("/assets", StaticFiles(directory="dist/assets"))
+
+        @app.get("/")
+        def index():
+            return FileResponse("dist/index.html")
 
     return app
 

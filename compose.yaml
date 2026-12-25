@@ -22,6 +22,9 @@ services:
       ENABLE_EVAL: ${ENABLE_EVAL:-false}
       REMINDER_MINUTES: ${REMINDER_MINUTES:-30}
       HANDOFF_MINUTES: ${HANDOFF_MINUTES:-90}
+      OPS_SECRET: ${OPS_SECRET:-}
+      OPS_TMS_KEY: ${OPS_TMS_KEY:-}
+      ENABLE_DEMO: ${ENABLE_DEMO:-true}
       RELAY_MODEL: ${RELAY_MODEL:-local}
 volumes:
   store: {}

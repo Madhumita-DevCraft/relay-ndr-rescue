@@ -1,0 +1,30 @@
+{
+  "name": "relay-ndr-rescue",
+  "version": "1.0.0",
+  "description": "A pilot for a delivery desk. A local multilingual classifier and deterministic policy handle five failure reasons in English, Hinglish, Hindi and Tamil. The API collects an exact proposal, requires consent and checks the courier's timeline after dispatch. See [discovery](docs/discovery.md) and [verification](docs/verification.md).",
+  "directories": {
+    "doc": "docs",
+    "test": "tests"
+  },
+  "scripts": {
+    "build": "tsc --noEmit && vite build",
+    "dev": "vite"
+  },
+  "keywords": [],
+  "author": "",
+  "type": "module",
+  "dependencies": {
+    "@fontsource-variable/inter": "6.0.0",
+    "lucide-react": "1.96.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "prettier": "3.10.3",
+    "typescript": "7.1.2",
+    "vite": "8.4.6"
+  },
+  "private": true
+}

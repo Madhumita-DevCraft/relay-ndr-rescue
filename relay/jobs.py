@@ -99,6 +99,8 @@ def recover(now: datetime, make=TMS, clock=today) -> bool:
 
 
 def tick():
+    from .demo import courier
+
     now = datetime.now(timezone.utc)
     timers(now)
-    recover(now)
+    recover(now, courier)
