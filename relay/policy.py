@@ -295,12 +295,14 @@ def decide(
         return result("redirect")
     if re.search(r"\b(?:human|operator|support agent)\b|इंसान|மனிதர்", line):
         return result("review")
-    day, slot, invalid = when(line, now)
+    # Translate meal preferences into an offer only. Do not promise an hour.
+    time_text = re.sub(r"\bbefore (?:lunch|noon)\b", "morning", line)
+    day, slot, invalid = when(time_text, now)
     action = old.get("action", "")
     p = old.get("payload", {}).copy()
     explicit_return = bool(
         re.search(
-            r"\b(return|send (?:it )?back|cancel (?:it|my order|this order|the order|karo|kar do)|refuse|don't want (?:it|this)|wapas|vapas|nahi chahiye)\b|वापस|रद्द|नहीं चाहिए|ரத்து|திருப்பி|எனக்கு வேண்டாம்",
+            r"\b(return|send (?:it |(?:the |this |my )?(?:parcel|package|order) )?back|cancel (?:it|my order|this order|the order|karo|kar do)|refuse|don't want (?:it|this)|wapas|vapas|nahi chahiye)\b|वापस|रद्द|नहीं चाहिए|ரத்து|திருப்பி|எனக்கு வேண்டாம்",
             line,
         )
     )
@@ -318,7 +320,8 @@ def decide(
             return result("clarify", draft={"asked": True})
         action = "rto"
     elif re.search(
-        r"\b(prepaid|online|pay now|payment link|upi)\b|ऑनलाइन|प्रीपेड|ஆன்லைன்|முன்பணம்", line
+        r"\b(prepaid|online|pay now|payment link|upi)\b|ऑनलाइन|प्रीपेड|ஆன்லைன|ஆன்லைன்|முன்பணம்",
+        line,
     ):
         action = "prepaid"
     elif (
@@ -348,7 +351,9 @@ def decide(
     if action == "reattempt":
         if invalid or re.search(
             r"\b(?:not|except|avoid|before|after \d|or|ya|nahi|maybe|possibly|unsure|might|either|don't|dont)\b|नहीं|வேண்டாம்",
-            re.sub(r"\bnahi (?:tha|thi|the)\b|नहीं थ[ाीे]|was not|could not", "", line),
+            re.sub(
+                r"\bnahi (?:tha|thi|the)\b|नहीं थ[ाीे]|was not|could not", "", time_text
+            ),
         ):
             return result(
                 "clarify", "date", reply=say(lang, "date") + " " + say(lang, "time")

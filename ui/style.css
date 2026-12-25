@@ -1,3 +1,33 @@
+.actions {
+  display: flex;
+  gap: 8px;
+}
+.report {
+  width: min(94vw, 500px);
+}
+.report dl {
+  gap: 11px;
+}
+.report dd {
+  font-variant-numeric: tabular-nums;
+}
+.report dt {
+  font-size: 13px;
+}
+@media (max-width: 720px) {
+  .actions span {
+    display: none;
+  }
+  .actions {
+    gap: 5px;
+  }
+  .title .actions button {
+    padding: 7px;
+  }
+  .title h1 {
+    font-size: 19px;
+  }
+}
 * {
   box-sizing: border-box;
 }

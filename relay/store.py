@@ -80,7 +80,7 @@ def ingest(tenant: str, events: list[dict]) -> dict[str, str]:
             "INSERT INTO cases(tenant,ndr,awb,source,id) VALUES "
             + ",".join(values)
             + """
-            ON CONFLICT(tenant,ndr) DO UPDATE SET source=excluded.source
+            ON CONFLICT(tenant,ndr) DO UPDATE SET source=excluded.source,updated=now()
             WHERE cases.awb=excluded.awb RETURNING ndr,id""",
             **args,
         )

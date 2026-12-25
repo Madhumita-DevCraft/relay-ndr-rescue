@@ -10,7 +10,7 @@ The target path is polling → shared conversation service → WhatsApp-style we
 | M4 write-back (15) | operations in migration 001, service.verified, test_booking | One fresh live case. No early booking. Confirm then repeat yes and replay identical key and body. One new REATTEMPT_SCHEDULED entry. Lost reply simulated separately | Five actions verified in sandbox. See evaluation.md |
 | M5 ops (15) | relay/web.py, ui/main.tsx, test_web | Filter the inbox, open Customer view, take over and reload, respond and release. Confirm corrections update | Local browser pass. Delivered outcomes unavailable |
 | M6 safety (10) | api.safe, test_disabled_and_redacted, test_booking | Invalid body returns generic 422. STOP suppresses replies and syncs opt-out. A delayed lookup loses to STOP. Customer-wide suppression, encryption and local model tested | Partial |
-| G1 evaluation and economics | tools/replay.py and planned ops metrics | Replay 300 cases, measure observed outcomes and report incremental rupees per confirmed delivered recovery | Sample replay complete, costs pending |
+| G1 evaluation and economics | tools/replay.py, relay/metrics.py, test_evidence | Replay 300 cases, measure observed outcomes and report incremental rupees per confirmed delivered recovery | [340 development cases and synthetic costs checked](day4.md). Actual cost pending |
 | G2 brand settings | relay/brands.py, test_brand_controls_and_stop | Edit Brand settings then test a restricted change and STOP | Local pass |
 | Required evaluator | relay/api.py, test_booking | Start twice, compare IDs and inspect JSON. Local API with live sandbox checked for booking | Hosted check pending |
 | Engineering (15) | checks workflow, Dockerfile, Alembic | Run README checks on PostgreSQL and inspect readiness | Local delivery engine |
@@ -22,7 +22,7 @@ The target path is polling → shared conversation service → WhatsApp-style we
 
 - Day 2 covers all five reasons, structured consent, slot, landmark, PIN, prepaid, refusal, abuse, one reminder, suppression, local interpretation and retry safety.
 - Day 3 connects live filters, takeover, full shipment history, contacted and resolved counts, rescued percentage and resolution time to the same service.
-- Day 4 measures unseen turns in four languages, ambiguous writes and private-data canaries. Compare cost with actual delivered results where available.
+- Day 4 checks four languages, ambiguous writes, private-data canaries and recovery costs on fixtures. Both replay sets informed tuning. Independent accuracy remains unknown.
 - Day 5 checks a clean install, public repository created after unlock, HTTPS, documentation and both exact POST routes from the README with evaluator mode enabled. Verify courier state after each response, including a lost acknowledgement.
 - Up to 30 bonus points depend on working live features. No individual point split is assumed. Prioritise PIN checks and native script. Voice requires explicit permission for a compliant no-reply recipient.
 - Walkthrough rehearsal covers ownership of a wrong date, scope decisions and a controlled first week with safety stop conditions.

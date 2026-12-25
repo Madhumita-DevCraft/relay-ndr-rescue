@@ -104,6 +104,8 @@ interface Detail extends Row {
     state: string;
     change: string;
     revision: number;
+    confirmed: string;
+    finished: string | null;
   }[];
 }
 type Policy = { tone: string; languages: string[]; actions: string[] };
@@ -496,6 +498,111 @@ function Settings({
   );
 }
 
+function Evidence({ demo }: { demo: boolean }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [data, set] = useState<Record<string, number | string | null>>({});
+  const [msg, info] = useState("");
+  async function load() {
+    dialog.current?.showModal();
+    info("Loading…");
+    try {
+      set(await api("impact"));
+      info("");
+    } catch {
+      info("Summary unavailable. Close and retry.");
+    }
+  }
+  const value = (k: string, suffix = "") =>
+    data[k] == null ? "—" : Number(Number(data[k]).toFixed(1)) + suffix;
+  const fields = [
+    ["Reports / shipments", value("cases") + " / " + value("shipments")],
+    ["Fresh / backlog", value("fresh") + " / " + value("backlog")],
+    ["Contacted / replied", value("contacted") + " / " + value("replies")],
+    [
+      "Within 30 min · fresh",
+      value("timely") +
+        " / " +
+        value("fresh") +
+        " · " +
+        value("outreach_pct", "%"),
+    ],
+    ["Resolved · verified terminal", value("resolved")],
+    [
+      "Median / p90 resolution",
+      value("median_minutes", "m") + " / " + value("p90_minutes", "m"),
+    ],
+    ["Oldest unresolved", value("oldest_open_minutes", "m")],
+    ["Reminders / handoffs", value("reminded") + " / " + value("handoffs")],
+    ["Median wait for takeover", value("median_handoff_minutes", "m")],
+    ["Opt-outs / polite closures", value("opt_outs") + " / " + value("closed")],
+    [
+      "Correction proxy",
+      value("accepted") +
+        " / " +
+        value("shipments") +
+        " · " +
+        value("proxy_pct", "%"),
+    ],
+    ["Rescued · delivered after change", value("rescue_pct", "%")],
+    ["First retry success", value("first_retry_pct", "%")],
+    ["Mature outcome coverage", value("coverage_pct", "%")],
+    ["Unknown mature outcomes", data.mature ? value("unknown") : "—"],
+    ["Returns · mature failed cohort", value("failed_cohort_rto_pct", "%")],
+    ["Cost per accepted correction", value("cost_per_correction", " INR")],
+    ["Cost per delivered rescue", value("cost_per_rescue", " INR")],
+  ];
+  return (
+    <>
+      <button className="light" aria-label="Outcome report" onClick={load}>
+        <Activity size={17} />
+        <span>Outcomes</span>
+      </button>
+      <dialog ref={dialog} className="report">
+        <div className="line">
+          <h2>Outcome report</h2>
+          <button
+            aria-label="Close report"
+            onClick={() => dialog.current?.close()}
+          >
+            <X size={18} />
+          </button>
+        </div>
+        {msg ? (
+          <p>{msg}</p>
+        ) : (
+          <>
+            <p>
+              {demo ? "Simulation only" : "Operator workspace"} · All reports,
+              independent of inbox filters. Snapshot from{" "}
+              {new Date(String(data.start)).toLocaleString("en-IN", {
+                timeZone: "Asia/Kolkata",
+              })}{" "}
+              through{" "}
+              {new Date(String(data.end)).toLocaleString("en-IN", {
+                timeZone: "Asia/Kolkata",
+              })}{" "}
+              IST.
+            </p>
+            <dl>
+              {fields.map(([k, v]) => (
+                <React.Fragment key={k}>
+                  <dt>{k}</dt>
+                  <dd>{v}</dd>
+                </React.Fragment>
+              ))}
+            </dl>
+            <p>
+              Fresh reports entered the workspace within 30 minutes of failure.
+              The proxy counts distinct corrected shipments once. Delivery
+              coverage, mature rescue rates and cost need downstream records. A
+              dash means unavailable.
+            </p>
+          </>
+        )}
+      </dialog>
+    </>
+  );
+}
 function App() {
   const [queue, Q] = useState<Queue>(),
     [row, R] = useState<Detail>(),
@@ -759,15 +866,18 @@ function App() {
               · All dates · {rows.length} matching reports
             </p>
           </div>
-          <button
-            id="settings"
-            className="light"
-            disabled={!item}
-            onClick={() => C(true)}
-          >
-            <Settings2 size={17} />
-            Brand settings
-          </button>
+          <div className="actions">
+            <Evidence demo={queue?.role === "demo"} />
+            <button
+              id="settings"
+              className="light"
+              disabled={!item}
+              onClick={() => C(true)}
+            >
+              <Settings2 size={17} />
+              Brand settings
+            </button>
+          </div>
         </div>
         <Metrics rows={rows} />
         <div className={"columns " + panel}>
@@ -1030,6 +1140,14 @@ function App() {
                     </b>
                     <p>
                       {o.change} · {o.attempts} attempt(s)
+                    </p>
+                    <p>
+                      Revision {o.revision} · Confirmed {time(o.confirmed)} IST
+                    </p>
+                    <p>
+                      {o.finished
+                        ? nice(o.state) + " " + time(o.finished) + " IST"
+                        : "Awaiting verification"}
                     </p>
                   </div>
                 ))}
