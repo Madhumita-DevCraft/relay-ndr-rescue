@@ -1,6 +1,8 @@
+import asyncio
 import logging
 import os
 import secrets
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
@@ -8,7 +10,9 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, SecretStr
 
 from . import service
+from .jobs import tick
 from .store import engine, run
+from .timing import schedule
 from .tms import Rejected, Uncertain
 
 for name in ("httpx", "httpcore", "uvicorn.access"):
@@ -24,8 +28,34 @@ class Turn(BaseModel):
     text: str = Field(min_length=1, max_length=2000)
 
 
+@asynccontextmanager
+async def lifespan(app):
+    schedule()
+    done = asyncio.Event()
+
+    async def loop():
+        while not done.is_set():
+            try:
+                await asyncio.to_thread(tick)
+            except Exception:
+                logging.getLogger("uvicorn.error").warning("scheduler tick failed")
+            try:
+                await asyncio.wait_for(done.wait(), timeout=10)
+            except TimeoutError:
+                pass
+
+    task = asyncio.create_task(loop()) if app.state.enabled else None
+    try:
+        yield
+    finally:
+        done.set()
+        if task:
+            await task
+
+
 def create(enabled: bool):
-    app = FastAPI(openapi_url=None, redirect_slashes=False)
+    app = FastAPI(openapi_url=None, redirect_slashes=False, lifespan=lifespan)
+    app.state.enabled = enabled
 
     @app.middleware("http")
     async def safe(request, call_next):

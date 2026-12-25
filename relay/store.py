@@ -39,7 +39,7 @@ def register(token: str) -> str:
             db,
             """UPDATE tenants SET credential=NULL WHERE expires<=now()
         AND credential IS NOT NULL AND NOT EXISTS
-        (SELECT 1 FROM cases WHERE tenant=tenants.id AND state IN ('pending','uncertain'))""",
+        (SELECT 1 FROM cases c JOIN operations o ON o.case_id=c.id WHERE c.tenant=tenants.id AND o.state IN ('pending','uncertain'))""",
         )
         run(
             db,

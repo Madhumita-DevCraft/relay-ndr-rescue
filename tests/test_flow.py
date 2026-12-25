@@ -126,6 +126,10 @@ def test_booking(monkeypatch, mode):
             )
         if method == "GET":
             return reply(state)
+        if url.endswith("/opt-out"):
+            assert mode == "stop" and kw["json"] == {}
+            state.update(opted_out=True, timeline=[{"event": "OPT_OUT"}])
+            return reply({})
         effects.append(kw["headers"]["Idempotency-Key"])
         if mode != "missing":
             state.update(
@@ -165,7 +169,7 @@ def test_booking(monkeypatch, mode):
     assert str(day) in say(f"{day} evening")[0]["text"]
     assert not effects
     if mode == "stop":
-        assert say("STOP") == say("yes") == [] and not effects
+        assert say("STOP") == say("yes") == [] and not effects and state["opted_out"]
         return
     result = say("yes")[0]["text"]
     if mode == "missing":
