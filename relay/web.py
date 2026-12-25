@@ -3,6 +3,7 @@
 import hmac
 import os
 import secrets
+from datetime import datetime, timedelta, timezone
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, HTTPException
@@ -11,6 +12,7 @@ from pydantic import BaseModel, Field
 from . import service
 from .brands import Brand
 from .demo import SEEDS, Demo, courier, seed
+from .metrics import Report, measure
 from .store import engine, fingerprint, register, run, unseal
 from .tms import Rejected
 
@@ -143,28 +145,49 @@ def brief(case):
     )
 
 
+def reports(db, tenant):
+    return run(
+        db,
+        """WITH events AS (
+       SELECT l.case_id,min(at) FILTER(WHERE kind='agent') contact,
+        min(at) FILTER(WHERE kind='customer') reply,
+        min(at) FILTER(WHERE kind='handoff') handed,
+        min(at) FILTER(WHERE kind='take') taken,
+        bool_or(kind='reminder') reminded
+       FROM timeline l JOIN cases c ON c.id=l.case_id WHERE c.tenant=:t GROUP BY l.case_id
+    ), changes AS (
+       SELECT o.case_id,min(o.finished) FILTER(WHERE o.action='rto') terminal,
+       min(o.finished) FILTER(WHERE o.action IN ('address_update','reattempt','prepaid')) correction
+       FROM operations o JOIN cases c ON o.case_id=c.id WHERE c.tenant=:t AND o.state='verified' GROUP BY o.case_id
+    )
+    SELECT c.*,e.contact,e.reply,e.handed,e.taken,e.reminded,v.terminal,v.correction
+    FROM cases c LEFT JOIN events e ON e.case_id=c.id LEFT JOIN changes v ON v.case_id=c.id
+    WHERE c.tenant=:t AND c.channel!='eval' ORDER BY c.created,c.ref""",
+        t=tenant,
+    ).all()
+
+
 @router.get("/queue")
 def queue(actor=Depends(desk), since: str = ""):
     with engine.connect() as db:
-        rows = run(
-            db,
-            """SELECT c.*,coalesce(t.last,0) AS last,t.first_contact,t.reply,t.terminal,t.correction FROM cases c
-          LEFT JOIN (SELECT case_id,max(seq) AS last,min(at) FILTER(WHERE kind='agent') first_contact,
-          min(at) FILTER(WHERE kind='customer') reply,min(at) FILTER(WHERE kind='verified' AND action='rto') terminal,
-          bool_or(kind='verified' AND action IN ('address_update','reattempt','prepaid')) correction
-          FROM (SELECT l.*,o.action FROM timeline l JOIN cases a ON a.id=l.case_id LEFT JOIN operations o ON o.case_id=l.case_id AND o.state='verified' WHERE a.tenant=:t) u GROUP BY case_id) t ON t.case_id=c.id
-          WHERE c.tenant=:t AND c.channel!='eval' ORDER BY c.created,c.ref""",
-            t=actor.tenant,
-        ).all()
+        version = fingerprint(
+            str(
+                run(
+                    db,
+                    """SELECT count(*),max(updated),
+           (SELECT max(seq) FROM timeline l JOIN cases a ON a.id=l.case_id WHERE a.tenant=:t AND a.channel!='eval')
+           FROM cases WHERE tenant=:t AND channel!='eval'""",
+                    t=actor.tenant,
+                ).one()
+            )
+        )
+        if version == since:
+            return {"same": True}
+        rows = reports(db, actor.tenant)
         config = {
             r.brand: r.policy
             for r in run(db, "SELECT * FROM brands WHERE tenant=:t", t=actor.tenant)
         }
-        version = fingerprint(
-            str((len(rows), max([r.last for r in rows] + [0]), config))
-        )
-        if since == version:
-            return {"same": True}
         return {
             "role": actor.role,
             "version": version,
@@ -172,7 +195,7 @@ def queue(actor=Depends(desk), since: str = ""):
             "rows": [
                 dict(
                     **brief(r),
-                    contact=r.first_contact,
+                    contact=r.contact,
                     reply=r.reply,
                     resolved=r.terminal,
                     corrected=bool(r.correction),
@@ -180,6 +203,43 @@ def queue(actor=Depends(desk), since: str = ""):
                 for r in rows
             ],
         }
+
+
+@router.get("/impact")
+def impact(actor=Depends(desk)):
+    now = datetime.now(timezone.utc)
+    channel = "demo" if actor.role == "demo" else "web"
+    data = []
+    with engine.connect() as db:
+        for r in reports(db, actor.tenant):
+            failed = datetime.fromisoformat(brief(r)["failed"])
+            if failed.tzinfo is None:
+                failed = failed.replace(tzinfo=service.IST)
+            data.append(
+                Report(
+                    tenant=r.tenant,
+                    case=r.id,
+                    awb=r.awb,
+                    failed=failed,
+                    channel=channel,
+                    contact=r.contact,
+                    reply=r.reply,
+                    correction=r.correction,
+                    returned=r.terminal,
+                    opt_out=r.state == "silent",
+                    closed=r.state == "closed",
+                    reminded=bool(r.reminded),
+                    handed=r.handed,
+                    taken=r.taken,
+                    backlog=r.created - failed > timedelta(minutes=30),
+                )
+            )
+    start = min([r.failed for r in data] + [now - timedelta(seconds=1)])
+    return {
+        "start": start,
+        "end": now,
+        **measure(data, {}, start, now, channel=channel),
+    }
 
 
 @router.get("/case/{ref}")
@@ -206,19 +266,28 @@ def detail(ref: UUID, actor=Depends(auth), since: int = -1):
         if actor.operator:
             for op in run(
                 db,
-                "SELECT * FROM operations WHERE case_id=:c ORDER BY consent",
-                c=case.id,
+                """SELECT o.*,l.at AS confirmed FROM operations o JOIN cases a ON o.case_id=a.id
+                     JOIN timeline l ON l.seq=o.consent WHERE a.tenant=:tenant AND a.awb=:awb AND a.channel!='eval' ORDER BY consent""",
+                tenant=case.tenant,
+                awb=case.awb,
             ):
                 p = unseal(op.payload)
+                change = {
+                    "address_update": "Address and PIN",
+                    "rto": "Return to sender",
+                    "opt_out": "Stop contact",
+                    "prepaid": "Prepaid requested",
+                    "reattempt": f"{p.get('date', '')} {p.get('slot', '')}",
+                }
                 ops.append(
                     dict(
                         action=op.action,
                         state=op.state,
                         attempts=op.attempts,
                         revision=op.revision,
-                        change=" ".join(
-                            str(p.get(k, "")) for k in ("date", "slot", "mode")
-                        ).strip(),
+                        change=change.get(op.action, op.action),
+                        confirmed=op.confirmed,
+                        finished=op.finished,
                     )
                 )
         data = brief(case)

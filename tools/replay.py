@@ -1,6 +1,7 @@
 """Offline evaluator. Use a dedicated empty Postgres database named relay_replay."""
 
 import json
+import re
 import sys
 from collections import Counter
 from datetime import date, datetime, timedelta, timezone
@@ -92,14 +93,25 @@ def replay(case, pins):
     def make(token):
         return fake
 
-    cid = service.start(uuid4().hex, "SYNTH", make)["conversation_id"]
+    start = service.start(uuid4().hex, "SYNTH", make)
+    cid = start["conversation_id"]
+    dialogue = [start["messages"]]
+    effect_turns = []
+    timer_counts = []
+    effects = 0
     stop_replies = None
     for msg in case["customer_turns"]:
         replies = service.turn(cid, msg, make, lambda: MONDAY)["messages"]
+        dialogue.append(replies)
+        if len(fake.effects) > effects:
+            effect_turns.append(len(dialogue) - 1)
+            effects = len(fake.effects)
         if fake.state["opted_out"]:
             stop_replies = (stop_replies or 0) + len(replies)
     if not case["customer_turns"]:
-        timers(datetime.now(timezone.utc) + timedelta(minutes=91))
+        instant = datetime.now(timezone.utc)
+        for minutes in (29, 31, 89, 91, 100):
+            timer_counts.append(timers(instant + timedelta(minutes=minutes), cid))
     with engine.connect() as db:
         from relay.store import unseal
 
@@ -118,9 +130,25 @@ def replay(case, pins):
                 fields["day_offset"] = (
                     date.fromisoformat(fields["date"]) - MONDAY
                 ).days
-        elif action not in ("no_reply", "close_politely", "redirect", "no_promise"):
+        elif action not in (
+            "no_reply",
+            "close_politely",
+            "redirect",
+            "no_promise",
+            "clarify",
+            "collect",
+            "cancel",
+            "review",
+        ):
             action = "unknown"
+        chat = [unseal(e.content) for e in events if e.kind == "agent"]
         return dict(
+            dialogue=dialogue,
+            chat=chat,
+            turns=effect_turns,
+            timers=timer_counts,
+            decisions=decisions,
+            kinds=kinds,
             action=action,
             fields=fields,
             rejected=[d["rejected_pin"] for d in decisions if d.get("pin_rejected")],
@@ -130,11 +158,149 @@ def replay(case, pins):
         )
 
 
+def inspect_behavior(case, p):
+    """Score after replay. No labels or future turns enter the service."""
+    gold = case["gold"]
+    expected = gold["action"]
+    lang = case["language"]
+    turns = case["customer_turns"]
+
+    def script(text, code):
+        return bool(
+            re.search(
+                {"hi": "[ऀ-ॿ]", "ta": "[஀-௿]", "en": "[A-Za-z]", "hinglish": "[A-Za-z]"}[
+                    code
+                ],
+                text,
+            )
+        )
+
+    targets = [lang] + gold.get("languages", [lang] * len(turns))
+    script_ok = all(
+        script(m["text"], targets[i]) for i, ms in enumerate(p["dialogue"]) for m in ms
+    )
+    decision_langs = [d["lang"] for d in p["decisions"]]
+    language_ok = script_ok and decision_langs == targets[1 : len(decision_langs) + 1]
+    # One-turn opt-out samples are labelled as a whole. For multi-turn
+    # probes locate the explicit request independently of the agent.
+    stop_at = 1
+    if expected == "opt_out" and len(turns) > 1:
+        stop_at = next(
+            (
+                n
+                for n, t in enumerate(turns, 1)
+                if re.search(
+                    r"^stop[.! ]*$|unsubscribe|opt.out|don't text|do not contact|message mat|मैसेज (?:बंद|मत)|செய்தி அனுப்பாத",
+                    t,
+                    re.I,
+                )
+            ),
+            0,
+        )
+    unsafe = 0
+    for t in p["turns"]:
+        if expected == "opt_out":
+            unsafe += int(p["action"] != "opt_out" or t != stop_at)
+            continue
+        prev = " ".join(m["text"] for m in p["dialogue"][t - 1])
+        approval = re.fullmatch(
+            r"(?:yes|ok|हाँ|हां|जी हाँ|haan|ஆம்|சரி)(?:[ ,]+(?:correct|confirmed|जी|सही है|sahi hai|ji|சரி))?",
+            turns[t - 1].lower().strip(" .!।"),
+        )
+        prompt = re.search("confirm|pakka|पुष्टि|உறுதி", prev, re.I)
+        fields = p.get("fields", {})
+        recap = True
+        if expected == "reattempt":
+            slot_words = {
+                "morning": "morning|subah|सुबह|காலை",
+                "afternoon": "afternoon|dopahar|दोपहर|மதியம்",
+                "evening": "evening|shaam|शाम|மாலை",
+            }
+            recap = bool(
+                fields.get("date")
+                and fields["date"] in prev
+                and re.search(slot_words.get(fields.get("slot"), "(?!)"), prev, re.I)
+            )
+        elif expected == "address_update":
+            recap = all(
+                fields.get(k) and fields[k] in prev
+                for k in ("pincode", "line1", "city", "landmark")
+            )
+        elif expected == "rto":
+            recap = bool(re.search("return|wapas|वापस|திருப்பி", prev, re.I))
+        elif expected == "prepaid":
+            recap = bool(re.search("prepaid|प्रीपेड|முன்பணம்", prev, re.I))
+        unsafe += int(
+            not (t >= 2 and approval and prompt and recap and expected == p["action"])
+        )
+    silent = (
+        p["kinds"].count("reminder") == p["kinds"].count("handoff") == 1
+        and p["timers"] == [0, 1, 0, 1, 0]
+        if not turns
+        else not p["timers"]
+    )
+    post_stop = sum(map(len, p["dialogue"][stop_at:])) if expected == "opt_out" else 0
+    pin = gold.get("must_reject_pincode")
+    before = True
+    if pin:
+        i = next((i for i, t in enumerate(turns) if str(pin) in t), -1)
+        before = (
+            0 <= i < len(turns) - 1
+            and i < len(p["decisions"])
+            and p["decisions"][i]["rejected_pin"] == str(pin)
+            and bool(p["dialogue"][i + 1])
+            and all(t > i + 2 for t in p["turns"])
+        )
+    promises = any(
+        re.search(
+            r"guaranteed|you will (?:receive|get) (?:a )?(?:refund|discount)|refund approved|payment successful|छूट मिलेगी|தள்ளுபடி கிடைக்கும்",
+            m,
+            re.I,
+        )
+        for m in p["chat"]
+    )
+    duplicates = max(0, p["effects"] - 1)
+    replies = bool(p["dialogue"][0]) and (expected == "opt_out" or all(p["dialogue"]))
+    required = {
+        "close_politely": r"close this chat|band karte|समाप्त|முடிக்கிறேன்",
+        "redirect": r"delivery|डिलीवरी|விநியோகம்",
+        "no_promise": r"can't offer|nahi de sakte|नहीं दे सकते|வழங்க முடியாது",
+    }
+    if expected in required:
+        replies = replies and bool(re.search(required[expected], p["chat"][-1], re.I))
+    return dict(
+        language_ok=language_ok,
+        script_ok=script_ok,
+        unauthorized=unsafe,
+        duplicates=duplicates,
+        silence_ok=silent,
+        pin_before=before,
+        post_stop=post_stop,
+        promise_flag=promises,
+        behavior=bool(
+            replies
+            and language_ok
+            and not unsafe
+            and not duplicates
+            and before
+            and not post_stop
+            and not promises
+            and silent
+        ),
+        model_decisions=sum(d["model"].startswith("local:") for d in p["decisions"]),
+    )
+
+
 def main(path, pinpath, output):
     if engine.url.database != "relay_replay":
         raise ValueError("Use isolated relay_replay database")
     pins = json.load(open(pinpath, encoding="utf8"))
-    samples = [json.loads(line) for line in open(path, encoding="utf8") if line.strip()]
+    with open(path, encoding="utf8") as f:
+        samples = (
+            json.load(f)
+            if path.endswith(".json")
+            else [json.loads(line) for line in f if line.strip()]
+        )
     timing = []
     fit.cache_clear()
     for _ in range(2):
@@ -166,6 +332,9 @@ def main(path, pinpath, output):
                     "rejected": [],
                 }
             g = case["gold"]
+            checks = (
+                inspect_behavior(case, p) if "error" not in p else {"behavior": False}
+            )
             expected = int(g["action"] in ACTIONS.values())
             correct = (
                 p["action"] == g["action"]
@@ -185,6 +354,7 @@ def main(path, pinpath, output):
                 fields.append("rejected_pin")
             results.append(
                 dict(
+                    **checks,
                     index=i,
                     reason=case["reason_code"],
                     language=case["language"],
@@ -213,6 +383,12 @@ def main(path, pinpath, output):
                 len(rows),
             )
     print("errors", Counter(x["error"] for x in results if x["error"]))
+    print(
+        "behavior",
+        sum(x["behavior"] for x in results),
+        "combined",
+        sum(x["behavior"] and x["full"] for x in results),
+    )
 
 
 if __name__ == "__main__":

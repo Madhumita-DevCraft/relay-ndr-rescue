@@ -59,7 +59,7 @@ PostgreSQL holds encrypted source data, turns, snapshots and credentials. Inacti
 
 ## Offline evaluation
 
-See [results and limitations](docs/evaluation.md). Keep the pilot pack, PIN map and raw output outside Git. Create relay_replay once like relay_test and change the database name in DATABASE_URL to relay_replay. Run migrations, then run the following with private paths. Output must be a new file.
+See [current results and reproduction steps](docs/day4.md) and the [original baseline](docs/evaluation.md). Keep the pilot pack, PIN map and raw output outside Git. Create relay_replay once like relay_test and change the database name in DATABASE_URL to relay_replay. Run migrations, then run the following with private paths. Output must be a new file.
 
 ```powershell
 alembic upgrade head

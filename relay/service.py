@@ -171,7 +171,7 @@ def finish(cid, op, action, payload, outcome, after):
             outcome = "uncertain"
         run(
             db,
-            "UPDATE operations SET state=:s,lease=now()+interval '1 minute' WHERE id=:o",
+            "UPDATE operations SET state=:s,finished=now(),lease=now()+interval '1 minute' WHERE id=:o",
             s=outcome,
             o=str(op),
         )

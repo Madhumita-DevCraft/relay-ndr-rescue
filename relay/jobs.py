@@ -11,16 +11,17 @@ from .timing import due_action
 from .tms import TMS, Rejected, Uncertain
 
 
-def timers(now: datetime) -> int:
+def timers(now: datetime, case_id: str | None = None) -> int:
     count = 0
     for _ in range(100):
         with engine.begin() as db:
             job = run(
                 db,
                 """SELECT c.*,j.kind,j.revision AS expected,t.expires FROM jobs j JOIN cases c ON c.id=j.case_id
-                JOIN tenants t ON t.id=c.tenant WHERE j.state='pending' AND j.due<=:now ORDER BY j.due
+                JOIN tenants t ON t.id=c.tenant WHERE j.state='pending' AND j.due<=:now AND j.case_id=coalesce(:cid,j.case_id) ORDER BY j.due
                 LIMIT 1 FOR UPDATE OF c,j SKIP LOCKED""",
                 now=now,
+                cid=case_id,
             ).first()
             if not job:
                 break
