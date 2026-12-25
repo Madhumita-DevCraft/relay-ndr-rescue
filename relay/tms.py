@@ -160,6 +160,13 @@ class TMS:
             raise Uncertain()
         return r["valid"] and r["serviceable"]
 
+    def mutate(self, awb: str, path: str, payload: dict, op: UUID):
+        if path not in ("reattempt", "address", "payment-mode", "rto", "opt-out"):
+            raise Rejected()
+        return self.request(
+            "shipments/" + segment(awb) + "/" + path, body=payload, op=op
+        )
+
     def book(self, awb: str, payload: dict, op: UUID):
         return self.request(
             "shipments/" + segment(awb) + "/reattempt", body=payload, op=op

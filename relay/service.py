@@ -2,45 +2,34 @@
 
 import re
 import threading
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
+from .actions import allowed, write
+from .actions import verified as verified
+from .language import say
+from .policy import REASONS, Decision, decide, opening, stop, success
+from .policy import eligible as eligible
 from .store import engine, fingerprint, ingest, register, run, seal, unseal
+from .timing import schedule
 from .tms import TMS, Rejected, Uncertain
 
 IST = ZoneInfo("Asia/Kolkata")
 locks = [threading.Lock() for _ in range(257)]
-REVIEW = "I can't verify a booking. Please wait for review."
-ASK = "We couldn't reach you for delivery. Send YYYY-MM-DD and morning, afternoon or evening."
 
 
 def today() -> date:
     return datetime.now(IST).date()
 
 
-def eligible(day: date, now: date) -> bool:
-    return 0 <= (day - now).days <= 3 and day.weekday() != 6
-
-
 def parse(message: str, now: date):
-    match = re.fullmatch(
-        r"(?:please deliver (?:on )?)?(\d{4}-\d\d-\d\d|tomorrow|today) (?:in the )?(morning|afternoon|evening)[.!]?",
-        message,
+    d = decide(
+        message, "en", "CUSTOMER_NOT_REACHABLE", "", {}, False, now, lambda pin: False
     )
-    if not match:
-        return None
-    when, slot = match.groups()
-    try:
-        day = (
-            now + timedelta(days=int(when == "tomorrow"))
-            if when in ("today", "tomorrow")
-            else date.fromisoformat(when)
-        )
-    except ValueError:
-        return None
-    if eligible(day, now):
-        return dict(date=str(day), slot=slot, note="Confirmed by customer")
+    if d.offer and d.draft["action"] == "reattempt":
+        return d.draft["payload"]
+    return None
 
 
 def audit(db, cid, kind, content=None):
@@ -73,12 +62,40 @@ def lock_for(tenant, awb):
     return locks[hash((tenant, awb)) % len(locks)]
 
 
-def available(s):
-    return (
-        s.get("status") == "NDR"
-        and s.get("opted_out") is False
-        and "next_attempt" in s
-        and s["next_attempt"] is None
+def customer(e: dict) -> str:
+    phone = re.sub(r"\D", "", e.get("customer", {}).get("phone") or "")
+    return fingerprint(phone[-10:] if len(phone) >= 10 else "awb:" + e["awb"])
+
+
+def suppressed(db, tenant, key):
+    return bool(
+        run(
+            db,
+            "SELECT 1 FROM suppressions WHERE tenant=:t AND customer=:k",
+            t=tenant,
+            k=key,
+        ).first()
+    )
+
+
+def silence(db, tenant, key):
+    run(
+        db,
+        "INSERT INTO suppressions(tenant,customer) VALUES(:t,:k) ON CONFLICT DO NOTHING",
+        t=tenant,
+        k=key,
+    )
+    run(
+        db,
+        "UPDATE cases SET state='silent' WHERE tenant=:t AND customer=:k",
+        t=tenant,
+        k=key,
+    )
+    run(
+        db,
+        "UPDATE jobs SET state='cancelled' WHERE state='pending' AND case_id IN (SELECT id FROM cases WHERE tenant=:t AND customer=:k)",
+        t=tenant,
+        k=key,
     )
 
 
@@ -91,26 +108,126 @@ def start(token: str, awb: str, make=TMS):
         s = tms.shipment(awb)
         tenant = register(token)
         ids = ingest(tenant, events)
-        cid = next(iter(ids.values()))
+        event = events[0]
+        key = customer(event)
+        cid = ids[fingerprint(event["ndr_id"])]
         with engine.begin() as db:
-            case = run(db, "SELECT * FROM cases WHERE id=:c FOR UPDATE", c=cid).one()
+            case = run(
+                db, "UPDATE cases SET customer=:k WHERE id=:c RETURNING *", c=cid, k=key
+            ).one()
             snapshot(db, case, s)
-            if case.state == "new":
-                if s.get("opted_out") is not False:
-                    state = "silent"
-                elif (
+            greeting = None
+            if s.get("opted_out") is True or suppressed(db, tenant, key):
+                silence(db, tenant, key)
+            elif case.state == "new":
+                lang, greeting = opening(event)
+                state = "open"
+                if (
                     len(ids) != 1
-                    or not available(s)
-                    or events[0]["reason_code"] != "CUSTOMER_NOT_REACHABLE"
+                    or s.get("status") != "NDR"
+                    or s.get("opted_out") is not False
+                    or s.get("next_attempt")
+                    or event["reason_code"] not in REASONS
                 ):
                     state = "review"
-                else:
-                    state = "open"
-                run(db, "UPDATE cases SET state=:s WHERE id=:c", s=state, c=cid)
-                result = response(db, cid, ASK if state == "open" else None)
-            else:
-                result = response(db, cid)
-            return {"conversation_id": cid, **result}
+                    greeting = None
+                run(
+                    db,
+                    "UPDATE cases SET state=:s,lang=:l WHERE id=:c",
+                    s=state,
+                    l=lang,
+                    c=cid,
+                )
+                audit(db, cid, "opened" if greeting else "requires_review", s)
+                if greeting:
+                    for kind, minutes in schedule():
+                        run(
+                            db,
+                            "INSERT INTO jobs(case_id,kind,revision,due) VALUES(:c,:k,0,now()+:m * interval '1 minute')",
+                            c=cid,
+                            k=kind,
+                            m=minutes,
+                        )
+            return {"conversation_id": cid, **response(db, cid, greeting)}
+
+
+def finish(cid, op, action, payload, outcome, after):
+    with engine.begin() as db:
+        case = run(db, "SELECT * FROM cases WHERE id=:c FOR UPDATE", c=cid).one()
+        if after:
+            snapshot(db, case, after)
+        if action == "opt_out" and outcome == "rejected":
+            outcome = "uncertain"
+        run(
+            db,
+            "UPDATE operations SET state=:s,lease=now()+interval '1 minute' WHERE id=:o",
+            s=outcome,
+            o=str(op),
+        )
+        audit(db, cid, outcome, after)
+        if after and after.get("opted_out"):
+            silence(db, case.tenant, case.customer)
+        if (
+            action == "opt_out"
+            or case.state == "silent"
+            or suppressed(db, case.tenant, case.customer)
+        ):
+            return response(db, cid)
+        state = {"verified": "done", "rejected": "review", "uncertain": "uncertain"}[
+            outcome
+        ]
+        run(db, "UPDATE cases SET state=:s WHERE id=:c", s=state, c=cid)
+        if case.owner != "bot":
+            return response(db, cid)
+        return response(
+            db,
+            cid,
+            success(case.lang, action, payload)
+            if state == "done"
+            else say(case.lang, "review"),
+        )
+
+
+def dispatch(tms, awb, cid, op, action, payload, before):
+    def record(number):
+        with engine.begin() as db:
+            case = run(db, "SELECT * FROM cases WHERE id=:c FOR UPDATE", c=cid).one()
+            if action != "opt_out" and (
+                case.owner != "bot"
+                or case.state not in ("pending", "uncertain")
+                or suppressed(db, case.tenant, case.customer)
+            ):
+                raise Uncertain()
+            count = run(
+                db,
+                "UPDATE operations SET attempts=attempts+1 WHERE id=:o RETURNING attempts",
+                o=str(op),
+            ).scalar_one()
+            audit(db, cid, "attempt", {"operation": str(op), "number": count})
+
+    tms.on_attempt = record
+    outcome, after = write(tms, awb, action, payload, op, before)
+    return finish(cid, op, action, payload, outcome, after)
+
+
+def save_operation(db, case, seq, action, payload, before):
+    op = uuid4()
+    run(
+        db,
+        """INSERT INTO operations(id,case_id,revision,action,consent,prior,payload,lease)
+     VALUES(:o,:c,:r,:a,:y,:b,:p,now()+interval '3 minutes')""",
+        o=str(op),
+        c=case.id,
+        r=case.revision,
+        a=action,
+        y=seq,
+        b=seal(before),
+        p=seal(payload),
+    )
+    if action != "opt_out":
+        run(db, "UPDATE cases SET state='pending' WHERE id=:c", c=case.id)
+    audit(db, case.id, "dispatch", str(op))
+    return op
 
 
 def turn(cid: str, message: str, make=TMS, clock=today):
@@ -122,151 +239,123 @@ def turn(cid: str, message: str, make=TMS, clock=today):
         with engine.begin() as db:
             case = run(
                 db,
-                """SELECT c.*,t.credential FROM cases c JOIN tenants t ON t.id=c.tenant
+                """SELECT c.*,t.credential,s.snapshot FROM cases c JOIN tenants t ON t.id=c.tenant
+              JOIN shipments s ON s.tenant=c.tenant AND s.awb=c.awb
               WHERE c.id=:c AND (expires>now() OR c.state IN ('pending','uncertain')) FOR UPDATE OF c""",
                 c=cid,
             ).first()
-            if not case:
+            if not case or case.state == "new":
                 raise Rejected()
+            event = unseal(case.source)
+            awb = event["awb"]
+            key = case.customer or customer(event)
+            if not case.customer:
+                run(db, "UPDATE cases SET customer=:k WHERE id=:c", k=key, c=cid)
             seq = audit(db, cid, "customer", message)
-            line = " ".join(message.lower().split())
-            if line.strip(".! ") in ("stop", "unsubscribe", "please stop messaging me"):
-                run(
-                    db,
-                    "UPDATE cases SET state='silent' WHERE tenant=:t AND awb=:a",
-                    t=case.tenant,
-                    a=case.awb,
-                )
-                audit(db, cid, "local_suppression")
+            run(
+                db,
+                "UPDATE jobs SET state='cancelled' WHERE case_id=:c AND state='pending'",
+                c=cid,
+            )
+            if suppressed(db, case.tenant, key) or case.state == "silent":
                 return response(db, cid)
-            if case.state in ("silent", "done", "review"):
-                return response(db, cid)
-            if case.state in ("pending", "uncertain"):
-                return response(db, cid, REVIEW)
-            if case.state != "offered" or line.rstrip(".!") not in (
-                "yes",
-                "confirm",
-                "yes, confirmed",
-                "yes confirmed",
-            ):
-                draft = parse(line, clock())
-                run(
-                    db,
-                    "UPDATE cases SET proposal=:p, revision=revision+1,state=:s WHERE id=:c",
-                    p=seal(draft),
-                    s="offered" if draft else "open",
-                    c=cid,
-                )
-                if not draft:
-                    return response(
-                        db,
-                        cid,
-                        "Please give a date from today through three days ahead, excluding Sunday, and a slot (morning, afternoon or evening).",
-                    )
-                day = date.fromisoformat(draft["date"])
-                return response(
-                    db,
-                    cid,
-                    f"Re-attempt on {day:%A} {day}, {draft['slot']} IST. Reply yes to confirm.",
-                )
-            payload = unseal(case.proposal)
-            awb = unseal(case.source)["awb"]
             tms = make(unseal(case.credential))
-        before = tms.shipment(awb)
-        op = uuid4()
-        with engine.begin() as db:
-            snapshot(db, case, before)
-            run(
-                db,
-                "SELECT 1 FROM shipments WHERE tenant=:t AND awb=:a FOR UPDATE",
-                t=case.tenant,
-                a=case.awb,
-            )
-            conflict = run(
-                db,
-                """SELECT 1 FROM cases WHERE tenant=:t AND awb=:a
-             AND (state IN ('pending','uncertain','silent') OR (id=:c AND (revision<>:r OR state<>'offered')))""",
-                t=case.tenant,
-                a=case.awb,
-                c=cid,
-                r=case.revision,
-            ).first()
-            if (
-                conflict
-                or not available(before)
-                or not eligible(date.fromisoformat(payload["date"]), clock())
-            ):
-                run(
-                    db,
-                    "UPDATE cases SET state='review' WHERE id=:c AND state='offered'",
-                    c=cid,
-                )
-                return response(
-                    db, cid, None if conflict or before.get("opted_out") else REVIEW
-                )
-            run(
-                db,
-                """INSERT INTO operations(id,case_id,revision,action,consent,prior,payload)
-             VALUES(:o,:c,:r,'reattempt',:y,:b,:p)""",
-                o=str(op),
-                c=cid,
-                r=case.revision,
-                y=seq,
-                b=seal(before),
-                p=case.proposal,
-            )
-            run(db, "UPDATE cases SET state='pending' WHERE id=:c", c=cid)
-            audit(db, cid, "dispatch", str(op))
-
-        def record_attempt(number: int):
-            with engine.begin() as db:
-                audit(db, cid, "attempt", {"operation": str(op), "number": number})
-
-        tms.on_attempt = record_attempt
-        outcome = "uncertain"
-        after = None
-        try:
-            tms.book(awb, payload, op)
-        except Rejected:
-            outcome = "rejected"
-        except Uncertain:
-            pass
-        if outcome != "rejected":
+            if stop(message):
+                silence(db, case.tenant, key)
+                before = unseal(case.snapshot) if case.snapshot else {}
+                op = save_operation(db, case, seq, "opt_out", {}, before)
+                audit(db, cid, "local_suppression")
+            else:
+                if case.owner != "bot" or case.state in ("done", "review", "closed"):
+                    return response(db, cid)
+                if case.state in ("pending", "uncertain"):
+                    return response(db, cid, say(case.lang, "review"))
+                op = None
+        if op:
             try:
-                after = tms.shipment(awb)
-                if verified(before, after, payload):
-                    outcome = "verified"
+                fresh = tms.shipment(awb)
+                if fresh.get("opted_out"):
+                    return finish(cid, op, "opt_out", {}, "verified", fresh)
+                before = fresh
+                with engine.begin() as db:
+                    run(
+                        db,
+                        "UPDATE operations SET prior=:b WHERE id=:o",
+                        b=seal(fresh),
+                        o=str(op),
+                    )
             except (Rejected, Uncertain):
                 pass
+            return dispatch(tms, awb, cid, op, "opt_out", {}, before)
+        old = unseal(case.proposal) if case.proposal else {}
+        try:
+            d = decide(
+                message,
+                case.lang,
+                event["reason_code"],
+                event.get("address", {}).get("city", ""),
+                old or {},
+                case.state == "offered",
+                clock(),
+                tms.serves,
+                case.revision,
+            )
+            if d.dispatch:
+                payload = d.draft["payload"]
+                before = tms.shipment(awb)
+                valid = allowed(d.kind, before, payload, clock(), tms)
+        except (Rejected, Uncertain):
+            d = Decision("review", case.lang, say(case.lang, "review"))
         with engine.begin() as db:
-            if after:
-                snapshot(db, case, after)
-            run(db, "UPDATE operations SET state=:s WHERE id=:o", s=outcome, o=str(op))
-            state = {
-                "verified": "done",
-                "rejected": "review",
-                "uncertain": "uncertain",
-            }[outcome]
-            run(db, "UPDATE cases SET state=:s WHERE id=:c", s=state, c=cid)
-            audit(db, cid, outcome, after)
-            if after and after.get("opted_out"):
+            current = run(db, "SELECT * FROM cases WHERE id=:c FOR UPDATE", c=cid).one()
+            if (
+                current.revision != case.revision
+                or current.owner != "bot"
+                or current.state != case.state
+                or suppressed(db, case.tenant, key)
+            ):
                 return response(db, cid)
-            return response(
+            audit(
                 db,
                 cid,
-                f"Booked for {payload['date']}, {payload['slot']} IST."
-                if state == "done"
-                else REVIEW,
+                "decision",
+                {
+                    "kind": d.kind,
+                    "lang": d.lang,
+                    "model": d.model,
+                    "pin_rejected": bool(d.rejected_pin),
+                    "rejected_pin": d.rejected_pin,
+                },
             )
-
-
-def verified(before: dict, after: dict, payload: dict) -> bool:
-    old, new = before["timeline"], after["timeline"]
-    return (
-        available(before)
-        and after.get("status") == "REATTEMPT_SCHEDULED"
-        and after.get("next_attempt") == {k: payload[k] for k in ("date", "slot")}
-        and len(new) == len(old) + 1
-        and new[:-1] == old
-        and new[-1].get("event") == "REATTEMPT_SCHEDULED"
-    )
+            if not d.dispatch:
+                state = {"review": "review", "close_politely": "closed"}.get(
+                    d.kind, "offered" if d.offer else "open"
+                )
+                run(
+                    db,
+                    "UPDATE cases SET proposal=:p,revision=revision+1,state=:s,lang=:l WHERE id=:c",
+                    p=seal(d.draft),
+                    s=state,
+                    l=d.lang,
+                    c=cid,
+                )
+                if d.offer:
+                    audit(db, cid, "proposal", d.draft)
+                return response(db, cid, d.reply)
+            snapshot(db, case, before)
+            if before.get("opted_out"):
+                silence(db, case.tenant, key)
+                return response(db, cid)
+            conflict = run(
+                db,
+                """SELECT 1 FROM operations o JOIN cases c ON c.id=o.case_id
+                 WHERE c.tenant=:t AND c.awb=:a AND o.state IN ('pending','uncertain')""",
+                t=case.tenant,
+                a=case.awb,
+            ).first()
+            if conflict or not valid:
+                run(db, "UPDATE cases SET state='review' WHERE id=:c", c=cid)
+                audit(db, cid, "precondition_failed")
+                return response(db, cid, say(case.lang, "review"))
+            op = save_operation(db, case, seq, d.kind, payload, before)
+        return dispatch(tms, awb, cid, op, d.kind, payload, before)
