@@ -7,7 +7,6 @@ import {
   CalendarDays,
   Check,
   ChevronDown,
-  ChevronsRight,
   Filter,
   Headphones,
   History,
@@ -51,10 +50,15 @@ async function api(
       Authorization: "Bearer " + token,
       "Content-Type": "application/json",
     },
+    signal: AbortSignal.timeout(method === "GET" ? 15000 : 90000),
     body: body ? JSON.stringify(body) : undefined,
   });
   if (!r.ok) {
-    if (r.status === 401 && token) {
+    if (r.status === 404 && path.endsWith("/message"))
+      throw Error(
+        "This request changed. Review the latest message before confirming.",
+      );
+    if (r.status === 401 && token && path !== "sessions") {
       sessionStorage.removeItem("session");
       token = "";
       throw Error(
@@ -96,7 +100,15 @@ interface EventItem {
   at: string;
 }
 interface Detail extends Row {
+  simulation: boolean;
   last: number;
+  revision: number;
+  receipt?: {
+    action: string;
+    date: string | null;
+    slot: string | null;
+    finished: string | null;
+  };
   events: EventItem[];
   operations: {
     action: string;
@@ -131,7 +143,7 @@ const langs: Record<string, string> = {
 const owners: Record<string, string> = {
   desk: "Needs attention",
   bot: "Automated",
-  human: "With you",
+  human: "With desk",
 };
 const labels: Record<string, string> = {
   ...owners,
@@ -168,13 +180,6 @@ const status = (r: Row) =>
     : r.owner !== "bot"
       ? r.owner
       : r.state;
-function Mark() {
-  return (
-    <span className="mark">
-      <ChevronsRight size={28} strokeWidth={3} />
-    </span>
-  );
-}
 function Face({ row: r }: { row: Row }) {
   return (
     <span className={"face c" + (r.awb.charCodeAt(r.awb.length - 1) % 5)}>
@@ -199,56 +204,241 @@ const choices: Record<string, string> = {
   ta: "உங்கள் விநியோக விவரங்களைச் சரிபார்க்கிறேன்.",
   hinglish: "Main aapki delivery details check kar raha hoon.",
 };
-function Thread({ row: r, client = false }: { row: Detail; client?: boolean }) {
-  const pane = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    let el = pane.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [r.ref, r.last]);
+function Mark() {
   return (
-    <div ref={pane} className="thread" role="log" aria-label="Conversation">
-      {r.events
-        .filter((e) => chatKinds.includes(e.kind))
-        .map((e, i, list) => {
-          const mine = (e.kind === "customer") === client;
-          const date = (s: string) =>
-            new Date(s).toLocaleDateString("en-IN", {
-              timeZone: "Asia/Kolkata",
-              day: "numeric",
-              month: "short",
-            });
-          return (
-            <React.Fragment key={e.id}>
-              {(!i || date(list[i - 1].at) !== date(e.at)) && (
-                <div className="date">
-                  {date(e.at) === date(new Date().toISOString())
-                    ? "Today"
-                    : date(e.at)}{" "}
-                  · IST
-                </div>
+    <svg
+      className="mark"
+      aria-hidden="true"
+      viewBox="0 0 32 32"
+      width="34"
+      height="34"
+      stroke="currentColor"
+      strokeWidth="2.3"
+      fill="none"
+      strokeLinejoin="round"
+    >
+      <path d="M2 8.5 16 1.5 30 8.5V23L16 30.5 2 23Z M2 8.5 16 16 30 8.5 M16 16V30 M9 5 23 12.2V18" />
+    </svg>
+  );
+}
+function Van() {
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 102 72"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      className="van"
+    >
+      <path strokeDasharray="4 3" d="M18 28Q19 7 60 11L78 12" />
+      <path
+        fill="#c1f77c"
+        d="M80 29c-4-6-10-10-10-17a10 10 0 0 1 20 0c0 7-6 11-10 17Z"
+      />
+      <circle cx="80" cy="12" r="3" fill="currentColor" />
+      <path d="M5 66h96M15 57V23h51v34Z" fill="white" />
+      <path d="M66 34h17l11 13v10H66Z" fill="#c1f77c" />
+      <path d="M72 39h9l6 8H72Z" fill="white" />
+      <path d="M4 39h19M1 47h17M32 41h18m-7-7 7 7-7 7" />
+      <g fill="currentColor">
+        <circle cx="30" cy="58" r="7" />
+        <circle cx="79" cy="58" r="7" />
+      </g>
+    </svg>
+  );
+}
+const translate = (r: Row) => (s: string) =>
+  s.split("|")[["en", "hinglish", "hi", "ta"].indexOf(r.lang)] ||
+  s.split("|")[0];
+const slotLabels = [
+  "Morning|Subah|सुबह|காலை",
+  "Afternoon|Dopahar|दोपहर|மதியம்",
+  "Evening|Shaam|शाम|மாலை",
+];
+const locale = (r: Row) =>
+  r.lang === "hi" ? "hi-IN" : r.lang === "ta" ? "ta-IN" : "en-IN";
+const fmt = (d: string, l = "en-IN") =>
+  new Date(d).toLocaleDateString(l, {
+    day: "numeric",
+    month: "short",
+    weekday: "short",
+    timeZone: "Asia/Kolkata",
+  });
+function ticket(r: Detail) {
+  const v = r.receipt;
+  if (r.state === "done" && v) return { kind: "verified", v } as const;
+  return { kind: r.state } as const;
+}
+function Receipt({ r, client = false }: { r: Detail; client?: boolean }) {
+  const t = client ? translate(r) : (x: string) => x.split("|")[0],
+    state = ticket(r);
+  if (!state.v) {
+    const next: Record<string, string> = {
+      offered:
+        "Proposed change · waiting for confirmation|Pushti baaki hai|पुष्टि बाकी है|உறுதி தேவை",
+      pending:
+        "Confirmed · waiting for courier|Courier ka jawab baaki hai|कूरियर की पुष्टि बाकी है|கூரியர் உறுதி நிலுவையில் உள்ளது",
+      uncertain:
+        "Courier result unknown · needs review|Courier ka jawab nahi mila|कूरियर का जवाब नहीं मिला|கூரியர் பதில் தெரியவில்லை",
+      silent: "Contact stopped|Messages band|संदेश बंद|செய்திகள் நிறுத்தப்பட்டன",
+      closed: "Chat closed|Chat band hai|बातचीत समाप्त|உரையாடல் முடிந்தது",
+      review: "Desk review requested|Team dekhegi|टीम जाँच करेगी|குழு சரிபார்க்கும்",
+      new: "Start a conversation",
+      done: "Conversation closed",
+    };
+    return (
+      <div className={"notice " + r.state}>
+        {t(
+          next[r.state] ||
+            (r.owner === "bot"
+              ? "Waiting for the customer"
+              : "Desk response needed"),
+        )}
+      </div>
+    );
+  }
+  const { action, date, slot, finished } = state.v;
+  const booking = action === "reattempt" && date && slot;
+  const title = booking
+    ? client
+      ? "Delivery rescheduled|Delivery badal gayi|डिलीवरी तय हुई|விநியோகம் மாற்றப்பட்டது"
+      : "Next attempt"
+    : action === "prepaid"
+      ? "Prepaid selected · payment unverified|Prepaid chuna, payment baaki|प्रीपेड चुना, भुगतान की पुष्टि बाकी|முன்பணம் தேர்வு, கட்டணம் உறுதியாகவில்லை"
+      : action === "address_update"
+        ? "Address updated|Pata badla|पता बदला गया|முகவரி மாற்றப்பட்டது"
+        : "Return confirmed|Wapsi confirm|वापसी तय हुई|திருப்பி அனுப்ப உறுதி";
+  return (
+    <section className={"ticket " + (action === "rto" ? "neutral" : "")}>
+      <div>
+        <div>
+          <b>{t(title)}</b>
+          {booking && (
+            <>
+              <strong>{fmt(date, client ? locale(r) : "en-IN")}</strong>
+              {t(
+                slotLabels[["morning", "afternoon", "evening"].indexOf(slot)] ||
+                  slot,
               )}
-              <div className={"bubble " + (mine ? "mine" : "")}>
-                <b>
-                  {e.kind === "customer"
-                    ? client
-                      ? "You"
-                      : r.name
-                    : e.kind === "agent"
-                      ? "Relay assistant"
-                      : client
-                        ? "Delivery desk"
-                        : "You"}
-                </b>
-                <div dir="auto">{e.text}</div>
-                <small>
-                  {time(e.at)} {mine && <Check size={12} />}
-                </small>
-              </div>
-            </React.Fragment>
-          );
-        })}
-      {r.state === "new" && (
-        <p className="empty">This report has not been contacted.</p>
+            </>
+          )}
+        </div>
+        {booking && <Van />}
+      </div>
+      <footer>
+        <ShieldCheck size={16} />
+        {r.simulation
+          ? t(
+              "Demo · simulated courier|Demo · nakli courier|डेमो · सिमुलेशन|மாதிரி விநியோகம்",
+            )
+          : client
+            ? t(
+                "Confirmed by courier|Courier ne confirm kiya|कूरियर ने पुष्टि की|கூரியர் உறுதி செய்தது",
+              )
+            : "Verified by TMS"}
+        {finished && (
+          <time title={fmt(finished) + " IST"}>{time(finished)}</time>
+        )}
+      </footer>
+    </section>
+  );
+}
+function Thread({ row: r, client = false }: { row: Detail; client?: boolean }) {
+  const node = useRef<HTMLDivElement>(null),
+    bottom = useRef(true),
+    [jump, J] = useState(false);
+  const t = client ? translate(r) : (s: string) => s.split("|")[0];
+  function down() {
+    const n = node.current;
+    if (n) n.scrollTop = n.scrollHeight;
+    bottom.current = true;
+    J(false);
+  }
+  React.useLayoutEffect(() => {
+    if (bottom.current) down();
+    else J(true);
+  }, [r.last]);
+  useEffect(() => {
+    const n = node.current;
+    if (!n) return;
+    const observer = new ResizeObserver(() => {
+      if (bottom.current) down();
+    });
+    observer.observe(n);
+    return () => observer.disconnect();
+  }, []);
+  let prev = "";
+  return (
+    <div className="reading">
+      <div
+        ref={node}
+        className="thread"
+        tabIndex={0}
+        aria-label="Conversation"
+        onScroll={(e) => {
+          const n = e.currentTarget;
+          bottom.current = n.scrollHeight - n.scrollTop - n.clientHeight < 40;
+          if (bottom.current) J(false);
+        }}
+      >
+        {r.events
+          .filter((e) => chatKinds.includes(e.kind))
+          .map((e) => {
+            const user = e.kind === "customer",
+              out = client === user;
+            const date = new Date(e.at).toLocaleDateString(
+              client ? locale(r) : "en-IN",
+              { timeZone: "Asia/Kolkata", dateStyle: "medium" },
+            );
+            const split = date !== prev;
+            prev = date;
+            return (
+              <React.Fragment key={e.id}>
+                {split && <div className="day">{date} · IST</div>}
+                <article className={out ? "out" : ""}>
+                  <small>
+                    <b>
+                      {user
+                        ? client
+                          ? t("You|Aap|आप|நீங்கள்")
+                          : r.name.split(" ")[0]
+                        : e.kind === "operator"
+                          ? t(
+                              "Delivery desk|Delivery team|डिलीवरी टीम|விநியோகக் குழு",
+                            )
+                          : "Relay"}
+                    </b>{" "}
+                    {time(e.at)}
+                  </small>
+                  <p>
+                    {e.text === "Request a person"
+                      ? t("Help requested|Madad maangi|मदद माँगी|உதவி கோரப்பட்டது")
+                      : e.text}
+                  </p>
+                </article>
+              </React.Fragment>
+            );
+          })}
+        {r.state === "new" && (
+          <div className="empty">
+            Start the conversation to make the opening available.
+          </div>
+        )}
+        {client &&
+          [
+            "done",
+            "uncertain",
+            "pending",
+            "closed",
+            "review",
+            "silent",
+          ].includes(r.state) && <Receipt r={r} client />}
+      </div>
+      {jump && (
+        <button className="jump" onClick={down}>
+          {t("New messages ↓|Naye messages ↓|नए संदेश ↓|புதிய செய்திகள் ↓")}
+        </button>
       )}
     </div>
   );
@@ -284,6 +474,16 @@ function Metrics({ rows }: { rows: Row[] }) {
       {numbers.map(([Icon, name, note, desc]) => (
         <div
           key={name}
+          tabIndex={0}
+          aria-label={
+            name +
+            " " +
+            note +
+            ". " +
+            desc +
+            ". Matching reports, all loaded dates."
+          }
+          data-help={desc + " · Matching reports, all dates"}
           title={
             desc +
             ". All loaded reports matching filters. No delivery feed for a mature shipment denominator."
@@ -310,114 +510,251 @@ function Customer({
   run: (fn: () => Promise<any>) => void;
   busy: boolean;
 }) {
-  let [text, set] = useState("");
-  const silent = r.state === "silent";
-  function send(t: string) {
-    if (!t.trim() || busy) return;
-    run(async () => {
-      await api("case/" + r.ref + "/message", { text: t });
-      set("");
-    });
-  }
+  const [text, set] = useState(""),
+    [date, pick] = useState(""),
+    [slot, choose] = useState(""),
+    [edit, change] = useState(false);
+  const today = () =>
+    new Date(Date.now() + 19800000).toISOString().slice(0, 10);
+  const [now, clock] = useState(today);
+  useEffect(() => {
+    const refreshDay = () => clock(today());
+    const timer = setTimeout(
+      refreshDay,
+      Math.max(1, Date.parse(now) + 86400000 - 19800000 - Date.now() + 20),
+    );
+    document.addEventListener("visibilitychange", refreshDay);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", refreshDay);
+    };
+  }, [now]);
+  useEffect(() => {
+    pick("");
+    choose("");
+    change(false);
+  }, [now, r.revision]);
   const days = Array.from(
     { length: 4 },
-    (_, i) => new Date(new Date().getTime() + 19800000 + 86400000 * i),
-  ).filter((d) => d.getUTCDay() !== 0);
-  const opt =
-    r.state === "offered"
-      ? ["Yes", "No"]
-      : r.reason === "COD_NOT_READY"
-        ? ["Prepaid", "Tomorrow morning"]
-        : r.reason === "CUSTOMER_REFUSED"
-          ? ["Return it", "Tomorrow afternoon"]
-          : ["Morning", "Afternoon", "Evening"];
+    (_, i) => new Date(Date.parse(now) + 86400000 * i),
+  ).filter((x) => x.getUTCDay() !== 0);
+  const t = translate(r),
+    l = locale(r);
+  const finished = ["silent", "done", "closed"].includes(r.state),
+    human = r.owner !== "bot",
+    active = !human && !finished && ["open", "offered"].includes(r.state),
+    offered = r.state === "offered";
+  function send(s: string) {
+    if (busy || !s.trim()) return;
+    run(async () => {
+      await api("case/" + r.ref + "/message", {
+        text: s,
+        revision: r.revision,
+      });
+      if (s === text) set("");
+    });
+  }
+  const plan =
+    active &&
+    (!offered || edit) &&
+    (edit ||
+      ["CUSTOMER_NOT_REACHABLE", "FUTURE_DELIVERY_REQUESTED"].includes(
+        r.reason,
+      ));
+  const help = t("Get help|Madad|सहायता|உதவி");
+  const sendLabel = t("Send message|Bhejein|भेजें|அனுப்பு");
   return (
-    <main className="phone">
+    <main className="phone" lang={r.lang === "hinglish" ? "hi-Latn" : r.lang}>
       <header>
         <Mark />
-        <div>
+        <div className="grow">
           <h2>{r.brand}</h2>
           <small>
-            {r.owner === "bot" ? "Delivery support" : "Delivery desk"} ·{" "}
-            {langs[r.lang]}
+            {t("Delivery support|Delivery madad|डिलीवरी सहायता|விநியோக உதவி")} ·
+            Relay
           </small>
         </div>
-        <ShieldCheck />
+        {!human && !finished && !["pending", "uncertain"].includes(r.state) && (
+          <button
+            disabled={busy}
+            aria-label={help}
+            onClick={() => send("Request a person")}
+          >
+            <Headphones size={16} />
+            {help}
+          </button>
+        )}
       </header>
       <div className="parcel">
-        <Package size={19} />
-        <b>{r.awb}</b> · {r.city} <span>{reasons[r.reason]}</span>
+        <Package size={16} />
+        <code>{r.awb}</code> · {r.city}
+        <span>
+          {r.payment === "COD"
+            ? t(
+                "Cash on delivery|Delivery par cash|डिलीवरी पर नकद|விநியோகத்தில் பணம்",
+              )
+            : r.payment}
+        </span>
       </div>
       <Thread row={r} client />
-      {silent ? (
-        <p className="empty">Opted out</p>
-      ) : (
-        <>
-          {r.owner !== "bot" ? (
-            <div className="hint">
-              A delivery specialist has this conversation.
+      {human && !finished && (
+        <div className="hint">
+          {t(
+            "A delivery specialist has this conversation.|Team aapki madad karegi.|डिलीवरी टीम आपकी मदद करेगी।|விநியோகக் குழு உதவும்.",
+          )}
+        </div>
+      )}
+      {active && (
+        <div className="options">
+          {plan ? (
+            <div className="schedule">
+              <b>
+                {t(
+                  "Choose a delivery day|Din chunein|डिलीवरी का दिन चुनें|விநியோக நாளைத் தேர்வு செய்யவும்",
+                )}
+              </b>
+              <div>
+                {days.map((d) => {
+                  const iso = d.toISOString().slice(0, 10);
+                  return (
+                    <button
+                      key={iso}
+                      disabled={busy}
+                      aria-pressed={iso === date}
+                      onClick={() => pick(iso)}
+                    >
+                      {iso === now
+                        ? t("Today|Aaj|आज|இன்று")
+                        : d.toLocaleString(l, {
+                            weekday: "short",
+                            timeZone: "UTC",
+                          })}
+                      <strong>
+                        {d.toLocaleDateString(l, {
+                          day: "numeric",
+                          month: "short",
+                          timeZone: "UTC",
+                        })}
+                      </strong>
+                    </button>
+                  );
+                })}
+              </div>
+              <b>{t("Time of day|Samay|समय|நேரம்")}</b>
+              <div>
+                {slotLabels.map((s) => (
+                  <button
+                    key={s}
+                    disabled={busy}
+                    aria-pressed={slot === s}
+                    onClick={() => choose(s)}
+                  >
+                    {t(s)}
+                  </button>
+                ))}
+              </div>
+              <p>
+                {t(
+                  "No Sunday deliveries. Review before booking.|Sunday ko delivery nahi. Pehle check karein.|रविवार को डिलीवरी नहीं। पहले जाँचें।|ஞாயிறு விநியோகம் இல்லை. முதலில் சரிபார்க்கவும்.",
+                )}
+              </p>
+              <button
+                className="primary"
+                disabled={busy || !slot || !date}
+                onClick={() => {
+                  if (today() !== now) {
+                    clock(today());
+                    return;
+                  }
+                  send(date + " " + t(slot));
+                }}
+              >
+                {t(
+                  "Review delivery|Delivery check karein|विवरण जाँचें|விவரம் சரிபார்",
+                )}{" "}
+                →
+              </button>
             </div>
           ) : (
             <div className="quick">
-              {r.state !== "done" &&
-                opt.map((x) => (
+              {offered ? (
+                <>
                   <button
-                    key={x}
-                    onClick={() =>
-                      send(
-                        text.trim() &&
-                          ["Morning", "Afternoon", "Evening"].includes(x)
-                          ? text.trim() + " " + x
-                          : x,
-                      )
-                    }
+                    className="primary"
                     disabled={busy}
+                    onClick={() => send(t("Yes|Haan|हाँ|ஆம்"))}
                   >
-                    {x}
+                    {t("Yes|Haan|हाँ|ஆம்")}
                   </button>
-                ))}
-              {r.state !== "done" &&
-                days.map((d) => (
                   <button
-                    key={d.getTime()}
-                    onClick={() => set(d.toISOString().slice(0, 10) + " ")}
+                    disabled={busy}
+                    onClick={() => send(t("No|Nahi|नहीं|இல்லை"))}
                   >
-                    <CalendarDays size={14} />
-                    {d.toLocaleDateString("en-IN", {
-                      day: "numeric",
-                      month: "short",
-                      timeZone: "UTC",
-                    })}
+                    {t("No|Nahi|नहीं|இல்லை")}
                   </button>
-                ))}
-              <button onClick={() => send("Request a person")}>
-                <Headphones size={15} />
-                Get help
+                </>
+              ) : r.reason === "ADDRESS_ISSUE" ? (
+                <small>
+                  {t(
+                    "Send house, street, landmark and PIN|Ghar, gali, landmark aur PIN bhejein|मकान, गली, पहचान और पिन भेजें|வீடு, தெரு, அடையாளம், அஞ்சல் குறியீடு அனுப்பவும்",
+                  )}
+                </small>
+              ) : (
+                <button
+                  disabled={busy}
+                  onClick={() =>
+                    send(
+                      r.reason === "COD_NOT_READY"
+                        ? t("Prepaid|Prepaid|प्रीपेड|முன்பணம்")
+                        : t(
+                            "Return this order|Wapas bhej do|वापस भेजें|திருப்பி அனுப்பவும்",
+                          ),
+                    )
+                  }
+                >
+                  {r.reason === "COD_NOT_READY"
+                    ? t("Prepaid|Prepaid|प्रीपेड|முன்பணம்")
+                    : t(
+                        "Request return|Wapas bhejein|वापसी का अनुरोध|திருப்பி அனுப்பவும்",
+                      )}
+                </button>
+              )}
+              <button disabled={busy} onClick={() => change(true)}>
+                {t("Change date|Din badlein|दिन बदलें|நாள் மாற்று")}
               </button>
             </div>
           )}
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              send(text);
-            }}
+        </div>
+      )}
+      {r.state !== "silent" && (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            send(text);
+          }}
+        >
+          <input
+            aria-label={t("Message|Message|संदेश|செய்தி")}
+            placeholder={
+              finished
+                ? t(
+                    "Closed · notes or STOP|Chat band · STOP|बातचीत बंद · STOP|முடிந்தது · STOP",
+                  )
+                : t("Type a message|Message likhein|संदेश लिखें|செய்தி எழுதவும்")
+            }
+            disabled={busy}
+            value={text}
+            maxLength={2000}
+            onChange={(e) => set(e.target.value)}
+          />
+          <button
+            className="primary"
+            aria-label={sendLabel}
+            disabled={busy || !text.trim()}
           >
-            <input
-              aria-label="Message"
-              placeholder="Type a message"
-              value={text}
-              maxLength={2000}
-              onChange={(e) => set(e.target.value)}
-            />
-            <button
-              className="primary"
-              aria-label="Send message"
-              disabled={busy || !text.trim()}
-            >
-              {busy ? <LoaderCircle className="spin" /> : <Send size={19} />}
-            </button>
-          </form>
-        </>
+            {busy ? <LoaderCircle className="spin" /> : <Send size={18} />}
+          </button>
+        </form>
       )}
     </main>
   );
@@ -444,7 +781,7 @@ function Settings({
     dialog.current?.showModal();
   }, []);
   return (
-    <dialog ref={dialog} onCancel={close}>
+    <dialog ref={dialog} onCancel={close} aria-label="Brand settings">
       <div className="line">
         <h2>{row.brand}</h2>
         <button aria-label="Close" onClick={close}>
@@ -553,11 +890,11 @@ function Evidence({ demo }: { demo: boolean }) {
   ];
   return (
     <>
-      <button className="light" aria-label="Outcome report" onClick={load}>
+      <button className="primary" aria-label="Outcome report" onClick={load}>
         <Activity size={17} />
         <span>Outcomes</span>
       </button>
-      <dialog ref={dialog} className="report">
+      <dialog ref={dialog} className="report" aria-label="Outcomes">
         <div className="line">
           <h2>Outcome report</h2>
           <button
@@ -584,8 +921,22 @@ function Evidence({ demo }: { demo: boolean }) {
               IST.
             </p>
             <dl>
-              {fields.map(([k, v]) => (
+              {fields.map(([k, v], i) => (
                 <React.Fragment key={k}>
+                  {[0, 4, 10, 16].includes(i) && (
+                    <dt className="group">
+                      {
+                        (
+                          {
+                            0: "Volume",
+                            4: "Resolution",
+                            10: "Delivery evidence",
+                            16: "Incremental costs",
+                          } as Record<number, string>
+                        )[i]
+                      }
+                    </dt>
+                  )}
                   <dt>{k}</dt>
                   <dd>{v}</dd>
                 </React.Fragment>
@@ -594,8 +945,9 @@ function Evidence({ demo }: { demo: boolean }) {
             <p>
               Fresh reports entered the workspace within 30 minutes of failure.
               The proxy counts distinct corrected shipments once. Delivery
-              coverage, mature rescue rates and cost need downstream records. A
-              dash means unavailable.
+              coverage, mature rescue rates and cost need downstream records.
+              Cost includes model, channel, hosting and staff. A dash means
+              unavailable.
             </p>
           </>
         )}
@@ -603,7 +955,51 @@ function Evidence({ demo }: { demo: boolean }) {
     </>
   );
 }
+const CaseList = React.memo(function CaseList({
+  rows,
+  limit,
+  active,
+  choose,
+}: {
+  rows: Row[];
+  limit: number;
+  active: string;
+  choose: (id: string) => void;
+}) {
+  return (
+    <>
+      {rows.slice(0, limit).map((r) => (
+        <button
+          key={r.ref}
+          aria-pressed={r.ref === active}
+          className={"case " + (r.ref === active ? "selected" : "")}
+          onClick={() => {
+            choose(r.ref);
+          }}
+        >
+          <Face row={r} />
+          <div>
+            <div className="line">
+              <strong>{r.name}</strong>
+              <small title="Since failed attempt">{age(r.failed)} ago</small>
+            </div>
+            <p>
+              {r.brand} · {reasons[r.reason]}
+            </p>
+            <div className="line">
+              <Badge row={r} />
+            </div>
+          </div>
+        </button>
+      ))}
+    </>
+  );
+});
 function App() {
+  const chooseCase = React.useCallback((id: string) => {
+    S(id);
+    A("chat");
+  }, []);
   const [queue, Q] = useState<Queue>(),
     [row, R] = useState<Detail>(),
     [selected, S] = useState(customer || ""),
@@ -616,22 +1012,38 @@ function App() {
     [config, C] = useState(false),
     [reply, D] = useState("checking"),
     [notice, N] = useState("");
+  const [tab, T] = useState(0);
   const [limit, setLimit] = useState(100);
   const version = useRef(""),
     last = useRef(-1),
     seq = useRef(0);
-  const rows = (queue?.rows || []).filter(
-    (r) =>
-      (r.name + " " + r.awb + " " + r.brand + " " + r.city)
-        .toLowerCase()
-        .includes(search.trim().toLowerCase()) &&
-      Object.entries(filters).every(([k, v]) => !v || r[k as keyof Row] === v),
+  const rows = React.useMemo(
+    () =>
+      (queue?.rows || []).filter(
+        (r) =>
+          (tab === 0 ||
+            (tab === 1
+              ? r.owner === "desk" ||
+                ["new", "review", "uncertain"].includes(r.state)
+              : r.owner === "human")) &&
+          (r.name + " " + r.awb + " " + r.brand + " " + r.city)
+            .toLowerCase()
+            .includes(search.trim().toLowerCase()) &&
+          Object.entries(filters).every(
+            ([k, v]) => !v || r[k as keyof Row] === v,
+          ),
+      ),
+    [queue, filters, search, tab],
   );
   const active =
     customer || rows.find((r) => r.ref === selected)?.ref || rows[0]?.ref || "";
   const item = row?.ref === active ? row : undefined;
+  const fetching = useRef(false);
+  const latest = useRef(active);
+  latest.current = active;
   async function refresh(force = false) {
     const id = ++seq.current;
+    fetching.current = true;
     try {
       if (!token && !customer) {
         starting ??= api("sessions", { password: "" });
@@ -657,13 +1069,15 @@ function App() {
       E("");
     } catch (err) {
       if (id === seq.current) E((err as Error).message);
+    } finally {
+      if (id === seq.current) fetching.current = false;
     }
   }
   useEffect(() => {
     last.current = -1;
     refresh(true);
     const interval = setInterval(() => {
-      if (!document.hidden && token) refresh();
+      if (!document.hidden && token && !fetching.current) refresh();
     }, 3000);
     return () => {
       clearInterval(interval);
@@ -676,9 +1090,10 @@ function App() {
     N("");
     try {
       await fn();
-      await refresh(true);
+      if (latest.current === active) await refresh(true);
     } catch (e) {
       N((e as Error).message);
+      if (latest.current === active) await refresh(true);
     } finally {
       P(false);
     }
@@ -748,6 +1163,7 @@ function App() {
             <input
               required
               type="password"
+              aria-label="Operator secret"
               name="password"
               placeholder="Operator secret"
             />
@@ -795,7 +1211,7 @@ function App() {
         <div className="spacer" />
         <span className={"sync " + (error ? "bad" : "")}>
           <i />
-          {error ? "Offline" : "Live"}
+          {error ? "Updates paused" : "Connected"}
         </span>
         <button
           className="mode"
@@ -810,7 +1226,7 @@ function App() {
         </button>
         <span className="me">OP</span>
       </nav>
-      <dialog id="login">
+      <dialog id="login" aria-label="Switch workspace">
         <h2>Switch workspace</h2>
         <p>
           Use the configured operator secret or open a new isolated demo. The
@@ -855,7 +1271,7 @@ function App() {
           Cancel
         </button>
       </dialog>
-      <main className="desk">
+      <main className="workspace">
         <div className="title">
           <div>
             <h1>Rescue desk</h1>
@@ -866,20 +1282,22 @@ function App() {
               · All dates · {rows.length} matching reports
             </p>
           </div>
+          <Metrics rows={rows} />
           <div className="actions">
-            <Evidence demo={queue?.role === "demo"} />
             <button
               id="settings"
+              aria-label="Brand settings"
               className="light"
               disabled={!item}
               onClick={() => C(true)}
             >
               <Settings2 size={17} />
-              Brand settings
+              <span>Brand settings</span>
             </button>
+            <Evidence demo={queue?.role === "demo"} />
           </div>
         </div>
-        <Metrics rows={rows} />
+
         <div className={"columns " + panel}>
           <aside className="queue">
             <div className="qtop">
@@ -912,6 +1330,13 @@ function App() {
                   </button>
                 )}
               </div>
+              <div className="tabs">
+                {["All cases", "Needs attention", "With desk"].map((s, i) => (
+                  <button key={s} aria-pressed={tab === i} onClick={() => T(i)}>
+                    {s}
+                  </button>
+                ))}
+              </div>
               {more && (
                 <div className="filters">
                   {filter(
@@ -934,6 +1359,7 @@ function App() {
                   {filter("owner", "Owner", owners)}
                   <button
                     onClick={() => {
+                      T(0);
                       F({});
                       B("");
                     }}
@@ -944,37 +1370,19 @@ function App() {
               )}
             </div>
             <div className="scroll">
-              {rows.slice(0, limit).map((r) => (
-                <button
-                  key={r.ref}
-                  className={"case " + (r.ref === active ? "selected" : "")}
-                  onClick={() => {
-                    S(r.ref);
-                    A("chat");
-                  }}
-                >
-                  <Face row={r} />
-                  <div>
-                    <div className="line">
-                      <strong>{r.name}</strong>
-                      <small>{age(r.failed)}</small>
-                    </div>
-                    <p>
-                      {r.brand} · {r.awb}
-                    </p>
-                    <div className="line">
-                      <span>{reasons[r.reason]}</span>
-                      <Badge row={r} />
-                    </div>
-                  </div>
-                </button>
-              ))}
+              <CaseList
+                rows={rows}
+                limit={limit}
+                active={active}
+                choose={chooseCase}
+              />
               {!rows.length && (
                 <div className="empty">
                   <Inbox />
                   <p>{total ? "No matching reports" : "No reports yet"}</p>
                   <button
                     onClick={() => {
+                      T(0);
                       F({});
                       B("");
                     }}
@@ -1005,11 +1413,12 @@ function App() {
                   <div className="grow">
                     <h2>{item.name}</h2>
                     <small>
-                      {item.brand} · {langs[item.lang]}
+                      {item.brand} · {langs[item.lang]} · {item.city}
                     </small>
                   </div>
                   <button
                     title="Open customer chat"
+                    aria-label="Customer view"
                     disabled={pending || ["new", "silent"].includes(item.state)}
                     className="light preview"
                     onClick={openLink}
@@ -1019,44 +1428,56 @@ function App() {
                     <ArrowUpRight size={14} />
                   </button>
                   <button
-                    className="mobile"
+                    className="drawer"
                     aria-label="Details"
-                    onClick={() => A("details")}
+                    onClick={() => {
+                      A("details");
+                      requestAnimationFrame(() =>
+                        document
+                          .querySelector<HTMLButtonElement>(".info .drawer")
+                          ?.focus(),
+                      );
+                    }}
                   >
                     <History />
                   </button>
                 </header>
-                <div className="control">
-                  <span>
-                    <Activity size={15} />
-                    {owners[item.owner]}
-                  </span>
-                  {item.state === "new" ? (
-                    <button className="primary" onClick={() => control("open")}>
-                      Start conversation
-                    </button>
-                  ) : (
-                    !["silent", "done", "closed"].includes(item.state) && (
+                {!["silent", "closed", "done"].includes(item.state) && (
+                  <div className="control">
+                    <span>
+                      <Activity size={15} />
+                      {owners[item.owner]}
+                    </span>
+                    {item.state === "new" ? (
                       <button
-                        disabled={
-                          pending ||
-                          item.state === "pending" ||
-                          item.state === "uncertain"
-                        }
                         className="primary"
-                        onClick={() =>
-                          control(item.owner === "human" ? "release" : "take")
-                        }
+                        onClick={() => control("open")}
                       >
-                        <Headphones size={16} />
-                        {item.owner === "human"
-                          ? "Resume automation"
-                          : "Take over"}
+                        Start conversation
                       </button>
-                    )
-                  )}
-                </div>
-                <Thread row={item} />
+                    ) : (
+                      !["silent", "done", "closed"].includes(item.state) && (
+                        <button
+                          disabled={
+                            pending ||
+                            item.state === "pending" ||
+                            item.state === "uncertain"
+                          }
+                          className="primary"
+                          onClick={() =>
+                            control(item.owner === "human" ? "release" : "take")
+                          }
+                        >
+                          <Headphones size={16} />
+                          {item.owner === "human"
+                            ? "Resume automation"
+                            : "Take over"}
+                        </button>
+                      )
+                    )}
+                  </div>
+                )}
+                <Thread key={item.ref} row={item} />
                 {item.owner === "human" &&
                 !["silent", "closed", "done"].includes(item.state) ? (
                   <form
@@ -1094,7 +1515,10 @@ function App() {
                       "silent",
                       "closed",
                     ].includes(item.state)
-                      ? labels[item.state]
+                      ? item.receipt
+                        ? nice(item.receipt.action) +
+                          " verified · Conversation closed"
+                        : labels[item.state]
                       : "Take over to send an approved reply"}
                   </div>
                 )}
@@ -1102,29 +1526,34 @@ function App() {
               <aside className="info">
                 <div className="line">
                   <button
-                    className="mobile"
+                    className="drawer"
                     aria-label="Back to conversation"
-                    onClick={() => A("chat")}
+                    onClick={() => {
+                      A("chat");
+                      requestAnimationFrame(() =>
+                        document
+                          .querySelector<HTMLButtonElement>("header .drawer")
+                          ?.focus(),
+                      );
+                    }}
                   >
                     <ArrowLeft />
                   </button>
                   <h2>Shipment</h2>
-                  <Badge row={item} />
+                  <code>{item.awb}</code>
                 </div>
-                <div className="track">
-                  <Package size={20} />
-                  <div>
-                    <b>{item.awb}</b>
-                    <p>{item.brand}</p>
-                  </div>
-                </div>
+                <Receipt r={item} />
                 <dl>
                   {[
+                    ["Brand", item.brand],
                     ["Reason", reasons[item.reason]],
                     ["Destination", item.city],
                     ["Payment at failure", item.payment],
                     ["Attempt", "#" + item.attempt],
-                    ["Failed at", time(item.failed) + " IST"],
+                    [
+                      "Failed at",
+                      fmt(item.failed) + " · " + time(item.failed) + " IST",
+                    ],
                     ["Language", langs[item.lang]],
                   ].map(([k, v]) => (
                     <React.Fragment key={k}>
@@ -1164,16 +1593,39 @@ function App() {
                 <div className="hist">
                   <h2>
                     <History size={17} />
-                    Timeline
+                    Timeline · IST
                   </h2>
                   <ol>
                     {[...item.events].reverse().map((e) => (
                       <li key={e.id}>
+                        <i>
+                          {e.kind === "verified" ? (
+                            <Check />
+                          ) : e.kind === "decision" ? (
+                            <CalendarDays />
+                          ) : e.kind === "customer" ? (
+                            <MessageCircle />
+                          ) : e.kind === "agent" ? (
+                            <Send />
+                          ) : (
+                            <Package />
+                          )}
+                        </i>
                         <span>
-                          {nice(e.kind)}
+                          {(
+                            {
+                              opened: "Conversation opened",
+                              agent: "Relay replied",
+                              customer: "Customer replied",
+                              attempt: "Courier request",
+                              verified: "Courier change verified",
+                              take: "Taken over",
+                              release: "Automation resumed",
+                            } as Record<string, string>
+                          )[e.kind] || nice(e.kind)}
                           {e.kind === "decision" ? " · " + nice(e.text) : ""}
                         </span>
-                        <small>{time(e.at)}</small>
+                        <small title={fmt(e.at)}>{time(e.at)}</small>
                       </li>
                     ))}
                   </ol>
@@ -1194,6 +1646,7 @@ function App() {
       </main>
       {config && item && (
         <Settings
+          key={item.brand}
           row={item}
           initial={queue?.brands[item.brand] || defaults}
           save={(s) =>

@@ -20,6 +20,7 @@ router = APIRouter(prefix="/api/web")
 
 
 class Text(BaseModel):
+    revision: int | None = None
     text: str = Field(min_length=1, max_length=2000)
 
 
@@ -291,9 +292,27 @@ def detail(ref: UUID, actor=Depends(auth), since: int = -1):
                     )
                 )
         data = brief(case)
+        data["simulation"] = case.channel == "demo"
+        # Customer projection excludes audit records, internal identifiers and addresses.
+        if case.state == "done":
+            verified = run(
+                db,
+                """SELECT action,payload,finished FROM operations
+                WHERE case_id=:c AND state='verified' AND action!='opt_out'
+                ORDER BY consent DESC LIMIT 1""",
+                c=case.id,
+            ).first()
+            if verified:
+                payload = unseal(verified.payload)
+                data["receipt"] = dict(
+                    action=verified.action,
+                    finished=verified.finished,
+                    date=payload.get("date"),
+                    slot=payload.get("slot"),
+                )
         if not actor.operator:
             data.pop("name")
-        data.update(events=events, last=last, operations=ops)
+        data.update(revision=case.revision, events=events, last=last, operations=ops)
         return data
 
 
@@ -315,7 +334,11 @@ def customer_message(ref: UUID, body: Text, actor=Depends(auth)):
     if body.text == "Request a person":
         with engine.begin() as db:
             case = scoped(db, actor, ref, True)
-            if case.state != "silent":
+            if (
+                case.state not in ("silent", "pending", "uncertain", "done", "closed")
+                and case.owner == "bot"
+                and not service.suppressed(db, case.tenant, case.customer)
+            ):
                 run(
                     db,
                     "UPDATE cases SET owner='desk',revision=revision+1 WHERE id=:c",
@@ -329,7 +352,13 @@ def customer_message(ref: UUID, body: Text, actor=Depends(auth)):
                 service.audit(db, case.id, "customer", body.text)
                 service.audit(db, case.id, "handoff")
         return {"messages": []}
-    return service.turn(case.id, body.text, courier, channel=case.channel)
+    return service.turn(
+        case.id,
+        body.text,
+        courier,
+        channel=case.channel,
+        expected_revision=body.revision,
+    )
 
 
 # Human messages use reviewed content so no operator can promise a refund or arrival time.
@@ -366,7 +395,11 @@ def control(ref: UUID, body: Change, actor=Depends(desk)):
                 "UPDATE operations SET lease=now() WHERE case_id=:c AND state='uncertain'",
                 c=cid,
             )
-        elif action == "take" and case.owner in ("bot", "desk"):
+        elif (
+            action == "take"
+            and case.owner in ("bot", "desk")
+            and case.state not in ("pending", "done", "closed")
+        ):
             run(
                 db,
                 "UPDATE cases SET owner='human',revision=revision+1 WHERE id=:c",

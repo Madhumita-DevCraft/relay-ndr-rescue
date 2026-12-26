@@ -15,4 +15,4 @@ COPY migrations migrations
 COPY alembic.ini .
 COPY --from=frontend /build/dist dist
 USER 10001
-CMD ["sh","-c","alembic upgrade head && exec uvicorn relay.api:app --host 0.0.0.0 --no-access-log"]
+CMD ["sh","-c","alembic upgrade head && exec uvicorn relay.api:app --host 0.0.0.0 --port \"${PORT:-8000}\" --no-access-log"]

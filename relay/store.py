@@ -32,8 +32,7 @@ def run(db: Connection, sql: str, **args):
     return db.execute(text(sql), args)
 
 
-def register(token: str) -> str:
-    tenant = fingerprint(token)
+def expire_credentials() -> None:
     with engine.begin() as db:
         run(
             db,
@@ -41,6 +40,11 @@ def register(token: str) -> str:
         AND credential IS NOT NULL AND NOT EXISTS
         (SELECT 1 FROM cases c JOIN operations o ON o.case_id=c.id WHERE c.tenant=tenants.id AND o.state IN ('pending','uncertain'))""",
         )
+
+
+def register(token: str) -> str:
+    tenant = fingerprint(token)
+    with engine.begin() as db:
         run(
             db,
             """INSERT INTO tenants VALUES(:t,:k,now()+interval '24 hours')

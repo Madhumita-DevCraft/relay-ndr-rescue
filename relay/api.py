@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field, SecretStr
 
 from . import service
 from .jobs import tick
-from .store import engine, run
+from .store import engine, expire_credentials, run
 from .timing import schedule
 from .tms import Rejected, Uncertain
 from .web import router
@@ -37,9 +37,14 @@ async def lifespan(app):
     done = asyncio.Event()
 
     async def loop():
+        cleanup_at = 0.0
         while not done.is_set():
             try:
                 await asyncio.to_thread(tick)
+                now = asyncio.get_running_loop().time()
+                if now >= cleanup_at:
+                    await asyncio.to_thread(expire_credentials)
+                    cleanup_at = now + 300
             except Exception:
                 logging.getLogger("uvicorn.error").warning("scheduler tick failed")
             try:
@@ -91,6 +96,11 @@ def create(enabled: bool):
             result = JSONResponse({"error": "unavailable"}, 503)
         result.headers["X-Request-ID"] = trace
         result.headers["Cache-Control"] = "no-store"
+        result.headers["Referrer-Policy"] = "no-referrer"
+        result.headers["X-Content-Type-Options"] = "nosniff"
+        result.headers["Content-Security-Policy"] = (
+            "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; img-src 'self' data:"
+        )
         logging.getLogger("uvicorn.error").info(
             '{"request":"%s","status":%d}', trace, result.status_code
         )
@@ -115,8 +125,17 @@ def create(enabled: bool):
     @app.get("/ready")
     def ready():
         with engine.connect() as db:
-            run(db, "SELECT id FROM operations LIMIT 0")
+            run(db, "SELECT finished FROM operations LIMIT 0")
         return {"ready": True}
+
+    @app.get("/version")
+    def version():
+        return {
+            "revision": os.getenv("RELEASE_SHA")
+            or os.getenv("RENDER_GIT_COMMIT")
+            or os.getenv("RAILWAY_GIT_COMMIT_SHA", "local"),
+            "evaluator": enabled,
+        }
 
     if enabled:
         base = "/api/eval/conversations"
