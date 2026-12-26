@@ -19,6 +19,18 @@ A local replay interrupted during database startup produced 88 connection or dat
 
 Language, consent and phrase checks are heuristics. Examples share patterns and all sets have now informed development. Raw conversations, fresh and held-back inputs, serviceability fixtures and per-case outputs stay outside Git. Only the 40-case synthetic set is bundled. No replay establishes production recovery, savings or satisfaction.
 
+## Hosted checks on 26 December 2026
+
+The [public desk](https://relay-ndr-e8a49c.indonesiacentral.cloudapp.azure.com/) serves the React build and both evaluator POST routes from one origin. An external client verified the HTTPS certificate, revision, evaluator flag and database readiness. It used JSON without an account or custom authentication headers. An independent sandbox key could not start a conversation for another tenant’s open shipment.
+
+Five synthetic shipments covered English rescheduling, rejection of an unserviceable PIN followed by address correction, Hindi prepaid conversion, Tamil return and Hinglish opt-out. Each proposal left courier state unchanged. Each approval or explicit STOP produced exactly one matching new timeline event. A VM restart took about 30 seconds to externally observed readiness. Retrying the five conversations left the courier unchanged.
+
+The sandbox reused a customer across the five shipments. STOP also silenced another shipment for that customer. To test idempotency separately, two concurrent approvals on a distinct active customer resulted in one verified reschedule. These are sandbox effects. They establish neither delivery nor payment collection.
+
+Hosted Chrome exercised chat, scheduling, correction, receipts, takeover and resume. A pre-restart demo session survived. A customer turn under human control produced no bot message and an approved desk reply reached the chat. One isolated simulation used accelerated deadlines to verify a reminder followed by assignment. Default delays remain 30 and 90 minutes. The background feed imported 2,000 distinct reports across 40 pages and resumed after restart.
+
+Caddy terminates TLS on a static Azure address. Docker restarts the proxy, application and PostgreSQL on boot. Named volumes persist on the managed OS disk. The VM is a single point of failure. No failover, automated off-host restore or guaranteed uptime is implied.
+
 ## Deployment contract
 
 Serve the root path over HTTPS with one application process, a long-lived encryption key and persistent PostgreSQL. Run the migration once before serving a new build. Set ENABLE_EVAL=true for judging and set RELEASE_SHA from the checked-out revision. Do not use parallel replicas or another poller for the same key. Request budgets and shipment locks are process-local. One active process owns the optional poll loop. The full scan uses 50 records per page, respects the tenant budget and starts again from page one.
@@ -34,4 +46,4 @@ A host scheduler can invoke `python -m relay.due` from the same working director
 3. Check sign-in boundaries, a fresh demo, a case-only link, a human takeover, approved reply and resume. With a silent synthetic customer, check one reminder at 30 minutes and desk assignment at 90. Repeat across restart. A handoff alone cannot resolve a case.
 4. Alert on a duplicate effect, post-STOP send or privacy leak immediately. Pause affected automation, preserve restricted evidence, inspect consent and courier history, involve the operator and verify any correction. Never create a replacement key for an uncertain action. A wrong date requires a new agreed correction.
 5. Investigate overdue jobs, stale ingestion, repeated 429s, rising 5xx rates, low free quota or a growing review queue. Check database connectivity and current leases before restarting. Restore the last compatible image with the same key and volume. Back up before migration and test restores offline. Avoid rolling back the database across unreconciled writes.
-6. Do not lock a submission URL until access, revision, retention, account expiry, quotas and unattended operation have been verified for the whole evaluation period. The hosted gate is open.
+6. Do not lock a submission URL until access, revision, retention, account expiry, quotas and unattended operation have been verified for the whole evaluation period.
