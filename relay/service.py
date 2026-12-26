@@ -11,7 +11,7 @@ from .actions import allowed, write
 from .actions import verified as verified
 from .brands import settings, style
 from .language import say
-from .policy import REASONS, Decision, decide, opening, stop, success
+from .policy import REASONS, Decision, clean, consent, decide, opening, stop, success
 from .policy import eligible as eligible
 from .store import engine, fingerprint, ingest, register, run, seal, unseal
 from .timing import schedule
@@ -87,12 +87,14 @@ def silence(db, tenant, key):
         t=tenant,
         k=key,
     )
-    run(
+    affected = run(
         db,
-        "UPDATE cases SET state='silent' WHERE tenant=:t AND customer=:k",
+        "UPDATE cases SET state='silent' WHERE tenant=:t AND customer=:k AND state!='silent' RETURNING id",
         t=tenant,
         k=key,
-    )
+    ).all()
+    for row in affected:
+        audit(db, row.id, "contact_stopped")
     run(
         db,
         "UPDATE jobs SET state='cancelled' WHERE state='pending' AND case_id IN (SELECT id FROM cases WHERE tenant=:t AND customer=:k)",
@@ -241,7 +243,14 @@ def save_operation(db, case, seq, action, payload, before):
     return op
 
 
-def turn(cid: str, message: str, make=TMS, clock=today, channel="eval"):
+def turn(
+    cid: str,
+    message: str,
+    make=TMS,
+    clock=today,
+    channel="eval",
+    expected_revision=None,
+):
     with engine.connect() as db:
         row = run(db, "SELECT tenant,awb FROM cases WHERE id=:c", c=cid).first()
         if not row:
@@ -257,6 +266,12 @@ def turn(cid: str, message: str, make=TMS, clock=today, channel="eval"):
                 c=cid,
             ).first()
             if not case or case.state == "new" or case.channel != channel:
+                raise Rejected()
+            if (
+                expected_revision is not None
+                and case.revision != expected_revision
+                and consent(clean(message))
+            ):
                 raise Rejected()
             event = unseal(case.source)
             awb = event["awb"]

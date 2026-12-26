@@ -94,7 +94,8 @@ def classify(text: str) -> Prediction:
         size = norm(q)
         scores: dict[str, float] = {}
         for action, vector, length in fit():
-            score = sum(q[k] * n for k, n in vector.items()) / (size * length)
+            small, large = (q, vector) if len(q) < len(vector) else (vector, q)
+            score = sum(large.get(k, 0) * n for k, n in small.items()) / (size * length)
             scores[action] = max(scores.get(action, 0), score)
         first, second = sorted(scores, key=scores.__getitem__, reverse=True)[:2]
         confident = scores[first] >= 0.48 and scores[first] - scores[second] > 0.12

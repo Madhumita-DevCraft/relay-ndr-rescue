@@ -190,7 +190,7 @@ def inspect_behavior(case, p):
                 n
                 for n, t in enumerate(turns, 1)
                 if re.search(
-                    r"^stop[.! ]*$|unsubscribe|opt.out|don't text|do not contact|message mat|मैसेज (?:बंद|मत)|செய்தி அனுப்பாத",
+                    r"\bstop(?:[.! ]*$|\s+sending)|msg bhejna band|संदेश भेजना बंद|மெசேஜ் வேண்டாம்|unsubscribe|opt.out|don't text|do not contact|message mat|मैसेज (?:बंद|मत)|செய்தி அனுப்பாத",
                     t,
                     re.I,
                 )

@@ -4,7 +4,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 
-from .language import LANGS, classify, language, pick, say
+from .language import LANGS, Prediction, classify, language, pick, say
 
 REASONS = {
     "CUSTOMER_NOT_REACHABLE": "slot",
@@ -105,7 +105,7 @@ def when(line: str, now: date) -> tuple[str, str, bool]:
     for i, pattern in enumerate(
         (
             r"\b(today|aaj)\b|आज|இன்று",
-            r"\b(tomorrow|kal)\b|कल|நாளை",
+            r"\b(tomorrow|tmrw|tmr|tomorow|kal)\b|कल|நாளை",
             r"day after tomorrow|\bparso[n]?\b|परसों|நாளை மறுநாள்|நாளைமறுநாள்|மறுநாள்",
         )
     ):
@@ -115,14 +115,18 @@ def when(line: str, now: date) -> tuple[str, str, bool]:
         ):
             dates.append(now + timedelta(days=i))
     for i, name in enumerate(DAYS):
-        if re.search(r"\b" + name.split("|")[0].lower() + r"\b", line):
+        en, roman, hi, ta = name.lower().split("|")
+        if re.search(
+            rf"\b(?:{en}|{en[:3]}s?|{roman})\b|{hi}|{ta.rstrip('ு') if i == 6 else ta}",
+            line,
+        ):
             dates.append(now + timedelta(days=(i - now.weekday()) % 7))
     slots = [
         slot
         for slot, regex in zip(
             ("morning", "afternoon", "evening"),
             (
-                r"\b(morning|subah|subha)\b|सुबह|காலை",
+                r"\b(mornin[g]?|subah|subha)\b|सुबह|सुब्ह|காலை",
                 r"\b(afternoon|dopahar|dophar|dopehar)\b|दोपहर|மதிய",
                 r"\b(evening|shaam|sham)\b|शाम|மாலை",
             ),
@@ -175,11 +179,11 @@ def address(raw: str, old: dict, city: str) -> dict:
         if part.lower() == city.lower() or part.lower().startswith("city:"):
             fields["city"] = part.split(":")[-1].strip()
         elif re.search(
-            r"(?i)^(near\b|opposite\b|beside\b|landmark\b|next to|paas|पास|नज़दीक|அருகில்)|के पास|ke paas|அருகே|அருகில்",
+            r"(?i)^(near\b|opposite\b|beside\b|landmark\b|लैंडमार्क|அடையாளம்|next to|paas|पास|नज़दीक|அருகில்)|के पास|ke paas|அருகே|அருகில்",
             part,
         ):
             fields["landmark"] = re.sub(
-                r"(?i)^(?:landmark|near)\s*[:=-]?\s*|\s+(?:ke paas|के पास|அருகில்|அருகே)$",
+                r"(?i)^(?:landmark|लैंडमार्क|அடையாளம்|near)\s*[:=-]?\s*|\s+(?:ke paas|के पास|அருகில்|அருகே)$",
                 "",
                 part,
             ).strip()
@@ -215,7 +219,15 @@ def decide(
     lang = prior if consent(line) else language(line, prior)
     if stop(line):
         return Decision("opt_out", lang, dispatch=True)
-    pred = classify(line)
+    # Avoid inference on consent, sensitive input and address collection.
+    private = (
+        reason == "ADDRESS_ISSUE"
+        or old.get("action") == "address_update"
+        or re.search(
+            r"\d|@|\b(?:otp|pin|password|address|cvv|flat|house)\b|पता|முகவரி", line
+        )
+    )
+    pred = Prediction(mode="rules") if private or consent(line) else classify(line)
 
     def result(kind, key="", draft=None, offer=False, reply=""):
         return Decision(
@@ -265,12 +277,12 @@ def decide(
         }.get(line, lang)
         return Decision("choose", chosen, say(chosen, REASONS.get(reason, "redirect")))
     if re.search(
-        r"\b(?:don't|dont|do not|never(?! ordered)|not now|no thanks|mat karo|nahi karna|no$|nope$|nahi$)\b|मत करो|नहीं चाहिए अभी|வேண்டாம் இப்போது",
+        r"\b(?:don't|dont|do not|never(?! ordered)|not now|no thanks|mat karo|nahi karna|no$|nope$|nahi$)\b|^(?:இல்லை|नहीं)$|मत करो|नहीं चाहिए अभी|வேண்டாம் இப்போது",
         line,
     ) and not re.search(r"(?:don't|do not) want (?:it|this)", line):
         return result("cancel")
     if re.search(
-        r"\b(?:maybe|perhaps|not sure|brother|family|someone|ghar wale|kisne|pata nahi)\b|शायद|भाई|किसने|யாராவது|தெரியவில்லை",
+        r"\b(?:maybe|perhaps|shayad|not sure|brother|family|someone|ghar wale|kisne|pata nahi)\b|पता नहीं|शायद|भाई|किसने|யாராவது|தெரியவில்லை",
         line,
     ):
         return result(
@@ -297,12 +309,27 @@ def decide(
         return result("review")
     # Translate meal preferences into an offer only. Do not promise an hour.
     time_text = re.sub(r"\bbefore (?:lunch|noon)\b", "morning", line)
+    time_text = re.sub(r"\b(?:after lunch|lunch ke baad)\b", "afternoon", time_text)
+    # A clearly discarded day or address edit must not negate a separate
+    # complete replacement. Keep the original if the alternative is partial.
+    clauses = re.split(r"[,;।]", time_text, maxsplit=1)
+    if len(clauses) == 2 and re.search(
+        r"\b(?:rehne do|chhod do|skip that|forget that)\b|முகவரி.{0,15}வேண்டாம்|पता.{0,12}मत बदल",
+        clauses[0],
+    ):
+        replacement_day, replacement_slot, bad = when(clauses[1], now)
+        if replacement_day and replacement_slot and not bad:
+            time_text = clauses[1]
+        else:
+            return result("clarify", "date")
     day, slot, invalid = when(time_text, now)
+    if (day or slot) and re.search(r"\b(?:nahi chahiye|not wanted)\b|नहीं चाहिए", line):
+        return result("clarify", "time")
     action = old.get("action", "")
     p = old.get("payload", {}).copy()
     explicit_return = bool(
         re.search(
-            r"\b(return|send (?:it |(?:the |this |my )?(?:parcel|package|order) )?back|cancel (?:it|my order|this order|the order|karo|kar do)|refuse|don't want (?:it|this)|wapas|vapas|nahi chahiye)\b|वापस|रद्द|नहीं चाहिए|ரத்து|திருப்பி|எனக்கு வேண்டாம்",
+            r"\b(return|send (?:it |(?:the |this |my )?(?:parcel|package|order) )?back|go back to (?:the )?(?:seller|sender)|cancel (?:it|my order|this order|the order|karo|kar do)|refuse|don't want (?:it|this)|wapas|vapas|nahi chahiye)\b|वापस|रद्द|नहीं चाहिए|ரத்து|திருப்பி|எனக்கு வேண்டாம்",
             line,
         )
     )
@@ -320,7 +347,7 @@ def decide(
             return result("clarify", draft={"asked": True})
         action = "rto"
     elif re.search(
-        r"\b(prepaid|online|pay now|payment link|upi)\b|ऑनलाइन|प्रीपेड|ஆன்லைன|ஆன்லைன்|முன்பணம்",
+        r"\b(prepaid|online|pay now|paym[e]?nt (?:ka )?link|upi)\b|पैसे.{0,20}लिंक|ऑनलाइन|प्रीपेड|ஆன்லைன|ஆன்லைன்|முன்பணம்",
         line,
     ):
         action = "prepaid"
@@ -349,8 +376,16 @@ def decide(
         p = {}
     draft = {"action": action, "payload": p}
     if action == "reattempt":
+        # A replacement slot may start with a correction marker.
+        if (
+            offered
+            and old.get("action") == "reattempt"
+            and slot
+            and slot != p.get("slot")
+        ):
+            time_text = re.sub(r"^(?:nahi|नहीं|இல்லை)\s+", "", time_text)
         if invalid or re.search(
-            r"\b(?:not|except|avoid|before|after \d|or|ya|nahi|maybe|possibly|unsure|might|either|don't|dont)\b|नहीं|வேண்டாம்",
+            r"\b(?:no(?![, ]+\s*(?:morning|afternoon|evening))|not|except|avoid|before|after \d|or|ya|nahi|maybe|possibly|unsure|might|either|don't|dont)\b|नहीं|வேண்டாம்",
             re.sub(
                 r"\bnahi (?:tha|thi|the)\b|नहीं थ[ाीे]|was not|could not", "", time_text
             ),
