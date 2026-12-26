@@ -8,7 +8,11 @@ Open Customer view on a synthetic case to try the chat. For automated evaluation
 
 ![Synthetic rescue desk showing the conversation, consent and verified courier simulation](docs/desk.png)
 
-## Follow one delivery
+## Demo access and test login
+
+The live desk opens anonymously with eight synthetic shipments. No test username, password or courier key is required. Choose **Demo workspace → New demo** to reset the exercise. Use invented data only. Operator sign-in is optional and restricted to authorized staff. See [Workspace access](#workspace-access).
+
+### Follow one delivery
 
 1. Search for Asha in a new demo, open **Customer view** and choose a day and time. The date picker uses India time and excludes Sundays.
 2. Select **Review delivery**. Read the exact recap or change the slot. Only a fresh confirmation authorizes a write.
@@ -20,7 +24,25 @@ Open Customer view on a synthetic case to try the chat. For automated evaluation
 <img src="docs/receipt.png" width="300" alt="Confirmed simulated reschedule and receipt">
 </p>
 
+## Feature status
+
+| Requirement | Status | What to inspect |
+|---|---|---|
+| M1 Discovery | Complete | [Workflow, scope, risks and metric definitions](docs/discovery.md) |
+| M2 Transport management system (TMS) | Implemented | Paginated polling, paced requests, retries and reconciliation |
+| M3 Conversation | Implemented | Four languages, address and slot corrections, prepaid, refusal, consent and reminders |
+| M4 Write-back | Implemented | Compare the proposed action, confirmation, receipt and shipment timeline |
+| M5 Operations | Implemented with data limits | Filters, human takeover, templates and outcomes. Delivered recovery requires a downstream feed |
+| M6 Safety | Implemented | Local processing, limited logs, STOP suppression and financial promise restrictions |
+| G1 Evaluation and cost | Partial | Offline replay and tested cost arithmetic. No measured cost per delivered rescue |
+| G2 Brand configuration | Implemented | Opening tone, languages and permitted actions in the web workspace |
+| Bonus: PIN serviceability | Implemented | Evaluator checks the courier. Demo accepts only 411021, 560034 and 400050 |
+| Bonus: native scripts | Implemented | Try Nila in Tamil and Rohan in Hindi |
+| Bonus: outbound voice | Deferred | No phone calls |
+
 ## Architecture
+
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the data model, failure recovery, Azure topology and engineering trade-offs.
 
 ```mermaid
 flowchart LR
@@ -44,6 +66,8 @@ FastAPI serves the Vite production bundle and both JSON routes from one origin. 
 
 ## Local service
 
+Clone the repository and open its root in PowerShell with Docker and Compose v2 running. Use [.env.example](.env.example) as the configuration reference. Either set the shell variables below or copy the template to an untracked `.env` and fill in the two required values privately. Shell values override Compose file defaults. For the Python checks below, keep both variables available in the shell.
+
 Use Docker Compose with a fresh PostgreSQL 16 volume. From PowerShell in the repository set two private values for the shell. Keep them in a secret manager for later runs with the same volume. Generate them **once**.
 
 ```powershell
@@ -54,7 +78,7 @@ Invoke-RestMethod http://localhost:8048/health
 Invoke-RestMethod http://localhost:8048/ready
 ```
 
-The image migrates before starting one FastAPI worker. Readiness requires the operations table. For a dedicated host supply DATABASE_URL (postgresql+pg8000), RELAY_KEY and port 8000 with a persistent database and HTTPS. Keep access logs and body capture off. The public instance uses a single Linux VM, Caddy for HTTPS, a persistent PostgreSQL volume and automatic Docker restarts.
+Allow the first migration to finish. When readiness returns true, open `http://localhost:8048/`. The image migrates before starting one FastAPI worker. Readiness requires the operations table. For a dedicated host supply DATABASE_URL (postgresql+pg8000), RELAY_KEY and port 8000 with a persistent database and HTTPS. Keep access logs and body capture off. The public instance uses a single Linux VM, Caddy for HTTPS, a persistent PostgreSQL volume and automatic Docker restarts.
 
 ## Workspace access
 
@@ -142,6 +166,20 @@ python -m tools.replay $samplesPath $pinMapPath $outputPath
 
 The PIN fixture is a JSON object mapping strings to serviceability booleans, for example `{"411021":true,"999999":false}`. Obtain independent results from the sandbox using both valid and serviceable flags. Unknown codes fail closed. Never derive this fixture from expected outcomes. No network access is needed during replay.
 
-## Limits and next steps
+## AI USAGE LOG
+
+OpenAI Codex assisted throughout the five-day build. Its work included planning, generating code, running checks, interpreting failures and revising the implementation.
+
+| Stage | Codex contribution | How the work was checked |
+|---|---|---|
+| Discovery and design | Analyzed the pilot materials, drafted scope and proposed the database, API and worker boundaries | Profiled event counts and repeated conversations against the supplied data |
+| Implementation | Generated and revised Python services, migrations, React components and responsive styling | Ran migrations, static checks, automated tests, production builds and Chrome workflows |
+| Testing and debugging | Generated conversation cases and tests for duplicate confirmation, lost responses, takeover and STOP | Compared proposals, operation counts and courier timelines. Checked concurrent consent separately from customer suppression |
+| Evaluation | Built replay tooling, froze additional cases and refined parsing and scoring | Four initial STOP flags counted an earlier greeting. Inspection showed no later replies. The scorer gained negative controls. First-pass results remain in [release checks](docs/release-checks.md) |
+| Documentation and deployment | Drafted technical documentation, configured the Azure host and checked the deployed service | An initial 502 exposed root-only permissions on public source files. After correcting access, external checks covered HTTPS, evaluator requests and VM restart recovery |
+
+Codex also authored evaluation examples, so scores after tuning measure regression coverage. They cannot establish independent accuracy. At runtime RELAY uses a small local character n-gram classifier with deterministic policy and response templates. It makes no Codex or hosted LLM inference calls. The classifier cannot authorize a courier action.
+
+## Known limitations and next steps
 
 The classifier has a small vocabulary and can miss paraphrases or code switches. Obtain independently reviewed traffic before estimating generalization. Operator access is shared in this pilot. Production needs individual identities, session revocation, retention controls, abuse limits, monitored backups and distributed coordination before horizontal scaling. Add authenticated delivery, cost and first-retry feeds before estimating incremental impact. Outbound voice is deferred.
