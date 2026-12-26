@@ -2,7 +2,9 @@
 
 RELAY helps a delivery desk act on a failed attempt while the customer can still change the outcome. A private web chat collects an eligible slot, corrected address, prepaid choice or return request. The desk can take over, review consent and inspect the courier evidence for each change.
 
-**Release status** · Local application verified. Public HTTPS deployment, sustained availability and external evaluation are pending. [Run locally](http://127.0.0.1:8048/) after setup below. See [discovery](docs/discovery.md), [verification matrix](docs/verification.md) and [release checks](docs/release-checks.md).
+[Open the live desk](https://relay-ndr-e8a49c.indonesiacentral.cloudapp.azure.com/) · [Readiness](https://relay-ndr-e8a49c.indonesiacentral.cloudapp.azure.com/ready) · [Revision and evaluator status](https://relay-ndr-e8a49c.indonesiacentral.cloudapp.azure.com/version)
+
+Open Customer view on a synthetic case to try the chat. For automated evaluation use the same HTTPS origin with the POST routes below. See [discovery](docs/discovery.md), [verification matrix](docs/verification.md) and [release checks](docs/release-checks.md).
 
 ![Synthetic rescue desk showing the conversation, consent and verified courier simulation](docs/desk.png)
 
@@ -52,7 +54,7 @@ Invoke-RestMethod http://localhost:8048/health
 Invoke-RestMethod http://localhost:8048/ready
 ```
 
-The image migrates before starting one FastAPI worker. Readiness requires the operations table. For a dedicated host supply DATABASE_URL (postgresql+pg8000), RELAY_KEY and port 8000 with a persistent database and HTTPS. Keep access logs and body capture off. No hosted instance verified yet.
+The image migrates before starting one FastAPI worker. Readiness requires the operations table. For a dedicated host supply DATABASE_URL (postgresql+pg8000), RELAY_KEY and port 8000 with a persistent database and HTTPS. Keep access logs and body capture off. The public instance uses a single Linux VM, Caddy for HTTPS, a persistent PostgreSQL volume and automatic Docker restarts.
 
 ## Workspace access
 
@@ -117,7 +119,7 @@ Standalone variables must reach the API process. Compose passes the variables li
 - relay/policy.py parses supported phrases and ISO dates in India time. An amended slot needs another confirmation. Use a house number, street, landmark, city and serviceable PIN for address changes. A prepaid link is not proof of payment.
 - relay/service.py serializes shipment turns and commits encrypted proposals, consent references and immutable operations before courier calls. STOP takes priority, persists customer suppression and cancels pending reminders. It returns no acknowledgement.
 - With evaluator mode enabled, one scheduler checks durable jobs every ten seconds. Silence adds one reminder to the conversation timeline and assigns the desk at 30 and 90 minutes respectively, configurable in Compose. The clock starts at opening. A reply cancels the timers. The scheduler also reconciles expired operation leases. A dispatch retry reuses its UUID and body.
-- Use synthetic shipments only. The desk supports takeover and per-brand opening tone, languages and actions. Hosted judging and downstream reporting remain pending. Keep one worker. Ambiguous or unsupported phrasing can require review.
+- Use synthetic shipments only. The desk supports takeover and per-brand opening tone, languages and actions. Downstream delivery and actual cost feeds remain unavailable. Keep one worker. Ambiguous or unsupported phrasing can require review.
 
 ## Reliability and privacy
 
