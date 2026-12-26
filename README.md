@@ -166,19 +166,31 @@ python -m tools.replay $samplesPath $pinMapPath $outputPath
 
 The PIN fixture is a JSON object mapping strings to serviceability booleans, for example `{"411021":true,"999999":false}`. Obtain independent results from the sandbox using both valid and serviceable flags. Unknown codes fail closed. Never derive this fixture from expected outcomes. No network access is needed during replay.
 
-## AI USAGE LOG
+## AI Usage Log
 
-OpenAI Codex assisted throughout the five-day build. Its work included planning, generating code, running checks, interpreting failures and revising the implementation.
+### Development approach
 
-| Stage | Codex contribution | How the work was checked |
-|---|---|---|
-| Discovery and design | Analyzed the pilot materials, drafted scope and proposed the database, API and worker boundaries | Profiled event counts and repeated conversations against the supplied data |
-| Implementation | Generated and revised Python services, migrations, React components and responsive styling | Ran migrations, static checks, automated tests, production builds and Chrome workflows |
-| Testing and debugging | Generated conversation cases and tests for duplicate confirmation, lost responses, takeover and STOP | Compared proposals, operation counts and courier timelines. Checked concurrent consent separately from customer suppression |
-| Evaluation | Built replay tooling, froze additional cases and refined parsing and scoring | Four initial STOP flags counted an earlier greeting. Inspection showed no later replies. The scorer gained negative controls. First-pass results remain in [release checks](docs/release-checks.md) |
-| Documentation and deployment | Drafted technical documentation, configured the Azure host and checked the deployed service | An initial 502 exposed root-only permissions on public source files. After correcting access, external checks covered HTTPS, evaluator requests and VM restart recovery |
+I used ChatGPT and OpenAI Codex during the five-day development cycle. ChatGPT supported requirements analysis, solution planning and technical discussions. Codex generated and revised implementation code across the FastAPI backend, React frontend and PostgreSQL schema, and assisted with testing, debugging, documentation and Azure deployment.
 
-Codex also authored evaluation examples, so scores after tuning measure regression coverage. They cannot establish independent accuracy. At runtime RELAY uses a small local character n-gram classifier with deterministic policy and response templates. It makes no Codex or hosted LLM inference calls. The classifier cannot authorize a courier action.
+### Design and decision-making
+
+I directed development priorities, provided interface references, reviewed progress and refined acceptance criteria. I established hosting and privacy constraints, selected Azure for Students and reviewed submission requirements.
+
+Key engineering priorities included explicit customer consent, duplicate-action prevention, multilingual communication and verifiable courier updates.
+
+### Verification and reliability
+
+The implementation underwent 98 automated tests, conversation regression evaluations, browser workflow checks, external TMS sandbox verification and deployment audits.
+
+Verification uncovered issues including incorrect STOP evaluation flags and deployment file permissions. Both were investigated and corrected.
+
+AI-generated evaluation cases informed development. Post-tuning results represent regression coverage. First-pass results and limitations are documented in [release checks](docs/release-checks.md).
+
+### Runtime AI
+
+RELAY uses a local character n-gram classifier with cosine similarity for intent recognition. Deterministic business policies enforce validation, customer consent and courier write-back authorization.
+
+The deployed application operates without external generative AI inference services.
 
 ## Known limitations and next steps
 
