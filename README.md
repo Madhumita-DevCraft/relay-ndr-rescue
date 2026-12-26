@@ -1,4 +1,4 @@
-# RELAY — Dellivery NDR Rescue
+# RELAY — Delivery NDR Rescue
 
 RELAY helps a delivery desk act on a failed attempt while the customer can still change the outcome. A private web chat collects an eligible slot, corrected address, prepaid choice or return request. The desk can take over, review consent and inspect the courier evidence for each change.
 
